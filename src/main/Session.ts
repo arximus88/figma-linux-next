@@ -1,11 +1,22 @@
 import { session } from "electron";
 
 import * as Const from "Const";
+import { isFigmaWebUrl } from "Utils/Common";
 import { readAppVersion } from "Utils/Main";
+import { dialogs } from "./Dialogs";
 import { logger } from "./Logger";
+
+const DEFAULT_ALLOWED_PERMISSIONS = new Set([
+  "fullscreen",
+  "pointerLock",
+  "clipboard-read",
+  "clipboard-write",
+  "clipboard-sanitized-write",
+]);
 
 export default class Session {
   private _hasFigmaSession: boolean;
+  private readonly grantedMicWebContents = new Set<number>();
 
   constructor() {
     this._hasFigmaSession = null;
@@ -16,15 +27,49 @@ export default class Session {
   }
 
   public handleAppReady = () => {
-    session.defaultSession.setPermissionRequestHandler((_, permission, callback) => {
-      const whitelist = [
-        "fullscreen",
-        "pointerLock",
-        "clipboard-read",
-        "clipboard-sanitized-write",
-      ];
-      callback(whitelist.includes(permission));
-    });
+    session.defaultSession.setPermissionRequestHandler(
+      (webContents, permission, callback, details) => {
+        const originUrl = details?.requestingUrl || webContents?.getURL?.() || "";
+        const isAllowedOrigin = isFigmaWebUrl(originUrl) || originUrl.startsWith("file://");
+        if (!isAllowedOrigin) {
+          logger.warn(
+            `[session] denied permission "${permission}" for untrusted origin: ${originUrl || "<unknown>"}`,
+          );
+          return callback(false);
+        }
+
+        if (DEFAULT_ALLOWED_PERMISSIONS.has(permission)) {
+          return callback(true);
+        }
+
+        if (permission === "media" && isFigmaWebUrl(originUrl)) {
+          const wcId = webContents.id;
+          if (this.grantedMicWebContents.has(wcId)) {
+            return callback(true);
+          }
+
+          const id = dialogs.showMessageBoxSync({
+            type: "question",
+            title: "Figma",
+            message: "Microphone access required for voice call.",
+            detail: "Allow microphone access?",
+            textOkButton: "Allow",
+            textCancelButton: "Deny",
+            defaultFocusedButton: "Ok",
+          });
+
+          if (id === 0) {
+            this.grantedMicWebContents.add(wcId);
+            webContents.once("destroyed", () => {
+              this.grantedMicWebContents.delete(wcId);
+            });
+            return callback(true);
+          }
+        }
+
+        return callback(false);
+      },
+    );
 
     const defaultUserAgent = session.defaultSession.getUserAgent();
     // Append "Figma/<version>" tag — Figma server inspects UA for this token

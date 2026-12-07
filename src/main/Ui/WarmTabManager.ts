@@ -36,6 +36,8 @@ export class WarmTabManager {
   private warmTabCreatedAt = 0;
   private warmTabScheduled = false;
   private warmTabBootstrapped = false;
+  private warmTabTimer: ReturnType<typeof setTimeout> | null = null;
+  private destroyed = false;
   private static readonly WARM_TAB_TTL = 5 * 60 * 1000; // 5 minutes
 
   constructor(
@@ -53,7 +55,11 @@ export class WarmTabManager {
 
   /** @param webContentsId the real webContents id an IPC event arrived on (e.g. event.sender.id) — NOT the warm tab's logical `.id`, which is unrelated once tab identity is decoupled from webContents id (see Tab.ts). */
   isWarmTab(webContentsId: number): boolean {
-    return !!this.warmTab && webContentsId === this.warmTab.webContentsId;
+    return (
+      !!this.warmTab &&
+      !this.warmTab.view.webContents.isDestroyed() &&
+      webContentsId === this.warmTab.webContentsId
+    );
   }
 
   /**
@@ -62,12 +68,17 @@ export class WarmTabManager {
    * warm tab is scheduled once a user id is known (first boot included).
    */
   onUserIdChanged(previousId: string | undefined, newId: string): void {
+    if (this.destroyed) return;
     // Skip when previousId is undefined (first boot) or equal (the warm tab's
     // own setUser cascade after it bootstraps).
     if (previousId && previousId !== newId && this.warmTab) {
       this.discardWarmTab();
       this.warmTab = null;
       this.warmTabBootstrapped = false;
+      if (this.warmTabTimer) {
+        clearTimeout(this.warmTabTimer);
+        this.warmTabTimer = null;
+      }
       this.warmTabScheduled = false;
     }
 
@@ -84,7 +95,11 @@ export class WarmTabManager {
    * @param webContentsId the real webContents id the setLoading event arrived on.
    */
   handleSetLoading(webContentsId: number, loading: boolean): boolean {
-    if (this.warmTab && webContentsId === this.warmTab.webContentsId) {
+    if (
+      this.warmTab &&
+      !this.warmTab.view.webContents.isDestroyed() &&
+      webContentsId === this.warmTab.webContentsId
+    ) {
       if (loading === false) {
         this.warmTabBootstrapped = true;
       }
@@ -99,6 +114,7 @@ export class WarmTabManager {
    * skeleton/loading flag). Returns null when no warm tab is ready.
    */
   takeWarmTab(): { tab: Tab; wasBootstrapped: boolean } | null {
+    if (this.destroyed) return null;
     const warm = this.warmTab;
     if (warm && !warm.view.webContents.isDestroyed()) {
       const wasBootstrapped = this.warmTabBootstrapped;
@@ -113,6 +129,7 @@ export class WarmTabManager {
 
   /** On window focus: re-warm if the tab died or aged past the TTL. */
   refreshIfStale(): void {
+    if (this.destroyed) return;
     const isAlive = this.warmTab && !this.warmTab.view.webContents.isDestroyed();
     const isStale = Date.now() - this.warmTabCreatedAt > WarmTabManager.WARM_TAB_TTL;
 
@@ -122,6 +139,12 @@ export class WarmTabManager {
   }
 
   destroy(): void {
+    this.destroyed = true;
+    if (this.warmTabTimer !== null) {
+      clearTimeout(this.warmTabTimer);
+      this.warmTabTimer = null;
+    }
+    this.warmTabScheduled = false;
     this.discardWarmTab();
     this.warmTab = null;
   }
@@ -137,15 +160,19 @@ export class WarmTabManager {
   }
 
   private scheduleWarmTab(delayMs: number): void {
-    if (this.warmTabScheduled) return;
+    if (this.destroyed || this.warmTabScheduled) return;
     this.warmTabScheduled = true;
-    setTimeout(() => {
+    this.warmTabTimer = setTimeout(() => {
+      this.warmTabTimer = null;
       this.warmTabScheduled = false;
-      this.initWarmTab();
+      if (!this.destroyed) {
+        this.initWarmTab();
+      }
     }, delayMs);
   }
 
   private initWarmTab(): void {
+    if (this.destroyed) return;
     const userId = this.host.getUserId();
     if (!userId) return;
 

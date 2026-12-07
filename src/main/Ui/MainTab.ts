@@ -19,6 +19,7 @@ import {
 import {
   isDev,
   isFigmaRunUrl,
+  isFigmaWebUrl,
   isFileBrowserUrl,
   isAppAuthRedeem,
   isFigmaDocLink,
@@ -150,6 +151,16 @@ export default class MainTab {
       event.preventDefault();
       return;
     }
+    if (!isFigmaWebUrl(url)) {
+      const to = parseURL(url);
+      logger.warn(`[MainTab] non-figma will-navigate: ${to ? `${to.origin}${to.pathname}` : url}`);
+    }
+  }
+  private onWillRedirect(_event: Event, url: string) {
+    if (!isFigmaWebUrl(url)) {
+      const to = parseURL(url);
+      logger.warn(`[MainTab] non-figma will-redirect: ${to ? `${to.origin}${to.pathname}` : url}`);
+    }
   }
   private onNewWindow(window: BrowserWindow, details: DidCreateWindowDetails) {
     const { url } = details;
@@ -211,6 +222,8 @@ export default class MainTab {
     (this.view.webContents as any).on("will-navigate", this.onMainTabWillNavigate.bind(this));
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (this.view.webContents as any).on("will-navigate", this.onMainWindowWillNavigate.bind(this));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (this.view.webContents as any).on("will-redirect", this.onWillRedirect.bind(this));
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (this.view.webContents as any).on("dom-ready", this.onDomReady.bind(this));
     this.view.webContents.on("did-create-window", this.onNewWindow.bind(this));

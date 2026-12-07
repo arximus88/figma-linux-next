@@ -65,4 +65,15 @@ describe("openInBrowser", () => {
     expect(await openInBrowser(AUTH_URL, "MainTab")).toBe(false);
     expect(logged.join("\n")).toContain("[MainTab] could not open");
   });
+
+  test("blocks non-http(s) URLs before touching shell.openExternal", async () => {
+    (shell as any).openExternal = async (url: string) => {
+      opened.push(url);
+    };
+
+    expect(await openInBrowser("file:///etc/passwd", "CommunityTab")).toBe(false);
+    expect(await openInBrowser("javascript:alert(1)", "CommunityTab")).toBe(false);
+    expect(await openInBrowser("mailto:test@example.com", "CommunityTab")).toBe(false);
+    expect(opened).toEqual([]);
+  });
 });

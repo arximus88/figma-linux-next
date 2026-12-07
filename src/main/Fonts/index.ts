@@ -68,14 +68,29 @@ function fcWidthToStretch(fcWidth: number): number {
 
 export default class FontManager {
   private fontList: Fonts.IFonts = {};
-  private loaded = false;
+  private loadPromise: Promise<Fonts.IFonts> | null = null;
+  private loadedDirsKey: string | null = null;
+
+  public invalidateCache = (): void => {
+    this.loadPromise = null;
+    this.loadedDirsKey = null;
+  };
 
   public getFonts = async (dirs: Array<string>): Promise<Fonts.IFonts> => {
-    if (!this.loaded) {
-      await this.loadFonts(dirs);
-      this.loaded = true;
+    const key = JSON.stringify(dirs);
+    if (!this.loadPromise || this.loadedDirsKey !== key) {
+      this.loadedDirsKey = key;
+      this.loadPromise = this.loadFonts(dirs)
+        .then(() => this.fontList)
+        .catch((err) => {
+          if (this.loadedDirsKey === key) {
+            this.loadPromise = null;
+            this.loadedDirsKey = null;
+          }
+          throw err;
+        });
     }
-    return this.fontList;
+    return this.loadPromise;
   };
 
   public getFontFile = async (path: string): Promise<Buffer> => {

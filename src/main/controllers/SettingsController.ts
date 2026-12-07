@@ -32,7 +32,7 @@ export default class SettingsController {
   }
 
   private register() {
-    ipcRegistry.handle("getSettings", () => storage.getSettings(), "SettingsController");
+    ipcRegistry.handle("getSettings", () => storage.getPublicSettings(), "SettingsController");
     ipcRegistry.handle("getRuntimeInfo", () => this.getRuntimeInfo(), "SettingsController");
     ipcRegistry.on("setFeatureFlags", storage.setFeatureFlags.bind(storage), "SettingsController");
     ipcRegistry.handle("updateSettings", this.updateSettings.bind(this), "SettingsController");
@@ -119,6 +119,9 @@ export default class SettingsController {
         break;
       case "panelLayout":
         this.windowManager.broadcastSettingsToPanels();
+        break;
+      case "fontDirs":
+        app.emit("fontDirsChanged");
         break;
     }
   }

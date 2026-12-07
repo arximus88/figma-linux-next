@@ -76,7 +76,22 @@ export function applyChromiumSwitches(
   const userForcesVulkan = effectiveSwitches.some((s) => VULKAN_SWITCHES.includes(s.switch));
 
   // eslint-disable-next-line @typescript-eslint/no-use-before-define -- hoisted helper, kept below for readability
-  applyDefaultOptimizations(isWayland, userForcesVulkan, !!settings.enableWebGPU, gpu);
+  const defaultFeatures = applyDefaultOptimizations(
+    isWayland,
+    userForcesVulkan,
+    !!settings.enableWebGPU,
+    gpu,
+  );
+
+  const enableFeatures = [...defaultFeatures];
+  const disableFeatures: string[] = [];
+  const appendUnique = (target: string[], raw?: string) => {
+    if (!raw) return;
+    for (const part of raw.split(",")) {
+      const f = part.trim();
+      if (f && !target.includes(f)) target.push(f);
+    }
+  };
 
   if (effectiveSwitches.length) {
     for (const item of effectiveSwitches) {
@@ -85,8 +100,25 @@ export function applyChromiumSwitches(
         logger.info(`Wayland: skipping user switch --${item.switch}`);
         continue;
       }
+      if (item.switch === "enable-features") {
+        appendUnique(enableFeatures, item.value);
+        continue;
+      }
+      if (item.switch === "disable-features") {
+        appendUnique(disableFeatures, item.value);
+        continue;
+      }
       app.commandLine.appendSwitch(item.switch, item.value);
     }
+  }
+
+  // Merge user enable-features/disable-features with defaults so custom entries
+  // don't wipe VaapiVideoDecoder, WaylandWindowDecorations, etc.
+  if (enableFeatures.length) {
+    app.commandLine.appendSwitch("enable-features", enableFeatures.join(","));
+  }
+  if (disableFeatures.length) {
+    app.commandLine.appendSwitch("disable-features", disableFeatures.join(","));
   }
 
   if (settings.enableColorSpaceSrgb) {
@@ -101,7 +133,7 @@ function applyDefaultOptimizations(
   userForcesVulkan: boolean,
   enableShaders: boolean,
   gpu: GpuFacts,
-) {
+): string[] {
   // Figma's Shader / Halftone / Noise effects need WebGPU output to composite onto the
   // canvas. Chromium's WebGPU↔GL interop (webgpu_on_vk_via_gl_interop) does exactly that,
   // and Chromium allows it for qualified GPUs (crbug 442791440 / 475935650).
@@ -168,9 +200,6 @@ function applyDefaultOptimizations(
     features.push("DirectRenderingDisplayCompositor");
   }
 
-  // Enable modern rendering features
-  app.commandLine.appendSwitch("enable-features", features.join(","));
-
   // WebGPU/Vulkan: gated on the enableWebGPU toggle, not merely on the session type.
   // enable-unsafe-webgpu exposes navigator.gpu, which is what Figma probes to switch on
   // its Shader/Halftone/Noise effects — so it belongs with the shaders, behind the toggle.
@@ -209,4 +238,6 @@ function applyDefaultOptimizations(
       shadersActive ? ", XWayland forced for shaders" : ""
     })`,
   );
+
+  return features;
 }

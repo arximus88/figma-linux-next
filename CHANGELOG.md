@@ -5,6 +5,56 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.0] - 2026-12-08
+
+The MCP server can now inspect and diff historical file versions, window teardown and menu updates
+no longer leak memory or throw after closing a window, Sign Out works cleanly again, and Electron
+moves to 45.6.1.
+
+### Added
+
+- **MCP version history inspection and diffing** ([#102](https://github.com/arximus88/figma-linux-next/issues/102)).
+  `get_versions` now supports pagination (`cursor`, `limit`), date bounds (`since`, `until`), and
+  `namedOnly` filtering. Two new read-only tools — `get_version_tree` and `get_version_diff` —
+  decode historical `.fig` (`fig-kiwi`) snapshots directly in Node to inspect past layer trees and
+  compute compact structural diffs (added, removed, modified, and reordered nodes), including in
+  view-only files and Dev Mode. Thanks to [@fdw](https://github.com/fdw) for the request.
+
+### Changed
+
+- **Electron 45.6.1** (Chromium 156.0.8078.129, Node 24.23.0), along with Svelte 5.60.2, Vite 8.4.1,
+  Biome 2.6.10, and Playwright 1.65.2.
+- **Settings and Chromium switch hardening.** `settings.json` is written atomically via temp file +
+  rename (preserving symlinks), custom `enable-features` / `disable-features` switches now merge
+  with built-in defaults instead of overwriting them, `UrlHandlerIntegration` quotes and escapes
+  `Exec` paths per the Desktop Entry spec, and changing `fontDirs` refreshes the cached font list
+  without a restart.
+
+### Fixed
+
+- **WM-closed windows no longer cause exception storms or main-process memory growth** ([#103](https://github.com/arximus88/figma-linux-next/issues/103)).
+  Closing a window through the window manager (e.g. `Alt+F4` or Hyprland `killactive`) left its
+  entry in `WindowManager` and leaked its child `WebContentsView`s, causing repeated
+  `Object has been destroyed` exceptions in `updateFullscreenMenuState` and steady memory growth.
+  Windows now tear down cleanly on `closed`, destroyed views are skipped, and unchanged menu updates
+  are deduplicated. Thanks to [@viniciosrab](https://github.com/viniciosrab) for the detailed report.
+
+- **Sign Out and Community tab lifecycle.** Signing out previously destroyed `MainTab` before
+  navigating it to `/login`, leaving the window broken until restart, and `closeAll()` left
+  `hasOpenedCommunityTab` out of sync. Sign Out now closes only file tabs and navigates `MainTab`
+  cleanly to `/login`.
+
+- **Preload, IPC, permissions, and token isolation.** The tab preload bridge now activates only on
+  `figma.com` hosts, `IpcRegistry` validates trusted senders, `addTab` and `openInBrowser` enforce
+  URL scheme/origin allowlists, microphone permissions are handled once per session per tab instead
+  of overwritten by every new tab, and `mcp.authToken` is stripped from renderer settings payloads.
+
+- **Resource and MCP fixes.** Bounded the MCP `withFrames` capture pump so timed-out scripts stop
+  pumping on tab close or after 5 minutes, fixed duplicate Chokidar watchers and null-close crashes
+  in `ExtensionManager`, capped MCP JSON request bodies (HTTP 413) and version snapshot cache memory,
+  stopped empty entries from appearing in Recently Closed Tabs, and avoided recursive `net.fetch`
+  in the `figma://` protocol handler.
+
 ## [0.26.0] - 2026-11-25
 
 The MCP server can require a token, and it now writes comments and answers to the names Figma's

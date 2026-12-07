@@ -39,8 +39,12 @@ describe("planUrlHandler", () => {
   });
 });
 
-test("buildDesktopEntry passes the URL through and declares the scheme", () => {
+test("buildDesktopEntry passes the URL through, quotes/escapes Exec, and declares the scheme", () => {
   const entry = buildDesktopEntry("/x/figma-linux-next");
-  expect(entry).toContain("Exec=/x/figma-linux-next %U");
+  expect(entry).toContain('Exec="/x/figma-linux-next" %U');
   expect(entry).toContain("x-scheme-handler/figma");
+
+  const tricky = buildDesktopEntry('/home/user/My Apps/Figma $100% "next"\nInjected=1');
+  expect(tricky).toContain('Exec="/home/user/My Apps/Figma \\$100%% \\"next\\"Injected=1" %U');
+  expect(tricky).not.toContain("\nInjected=1");
 });

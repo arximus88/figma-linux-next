@@ -504,8 +504,8 @@ native Wayland, no flags, "WebGPU interop: Hardware accelerated". Intel is not d
 
 ## Important Gotchas
 
-### Electron version is exact (no caret) — every bump needs a manual OAuth test
-`package.json` lists an exact version, currently `"electron": "45.5.0"` (Chromium 156.0.8078.109, Node 24.22.3), bumped 2026-11-25 from 45.3.1 (45.3.2 fixed cookies set shortly before quit not reaching disk). Last verified: 45.5.0 (2026-11-25, clean profile, packaged build via `scripts/oauth-login-test.sh`), `__Host-figma.authn` lands. Before that: 45.3.1 (2026-11-13), 45.1.0 (2026-10-30). 45.1.0 came from 44.5.1 on 2026-10-29 (via 44.10.0). 44.10.0 was never shipped or login-tested on its own. Quit is `Ctrl+Alt+Q`, not `Ctrl+Q`.
+### Electron version is exact (no caret) — every bump needs an OAuth test
+`package.json` lists an exact version, currently `"electron": "45.6.1"` (Chromium 156.0.8078.129, Node 24.23.0), bumped 2026-12-07 from 45.5.0. Last verified: 45.6.1 (2026-12-07, clean profile, `scripts/oauth-login-test.sh --dist --auto`), `__Host-figma.authn` lands and persists on disk. Before that: 45.5.0 (2026-11-25, packaged build), 45.3.1 (2026-11-13), 45.1.0 (2026-10-30). 45.1.0 came from 44.5.1 on 2026-10-29 (via 44.10.0). 44.10.0 was never shipped or login-tested on its own. Quit is `Ctrl+Alt+Q`, not `Ctrl+Q`.
 
 45 strips `Buffer`, `setImmediate` and the `events`/`timers`/`url` modules from sandboxed preloads. Ours (`bridge.js`, `loadContent.js`, `loadMainContent.js`) only `require("electron")`; keep it that way or add a polyfill.
 
@@ -517,6 +517,9 @@ The pin exists because of a past regression: Electron 42.3.0 (Chromium 148.0.777
 `scripts/oauth-login-test.sh` does the setup below (clean profile, `mimeapps.list`, the shadowed
 `.desktop`), runs the packaged build from `build/installers/linux-unpacked` (`--dist` for
 `node_modules` Electron), and after you quit reports whether `__Host-figma.authn` is in the profile.
+Pass `--auto` (backed by `scripts/oauth-login-auto.mjs`) to run the entire flow unattended against a
+logged-in Chromium CDP endpoint (defaults to `http://127.0.0.1:9222`, optional `--account=<hint>`
+and `--cdp=<url>`).
 Two things make this test easy to get wrong:
 
 - **Test the bundled binary from `node_modules`.** Distro Electron packages (Arch's `electronNN`) are rebuilt from source and may not carry the same closed-source components, so a green run there says nothing about what electron-builder ships.

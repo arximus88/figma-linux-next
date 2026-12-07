@@ -63,6 +63,8 @@ export type ToolName =
   | "resolve_comment"
   | "delete_comment"
   | "get_versions"
+  | "get_version_tree"
+  | "get_version_diff"
   | "list_libraries"
   | "get_library_styles"
   | "get_library_updates"

@@ -40,7 +40,7 @@ export default class SettingsView {
   }
 
   private loadSettings() {
-    this.view.webContents.send("loadSettings", storage.settings);
+    this.view.webContents.send("loadSettings", storage.getPublicSettings());
   }
   private handleFrontReady() {
     this.loadSettings();

@@ -1,5 +1,6 @@
 import { shell } from "electron";
 
+import { isExternallyOpenableUrl } from "Utils/Common";
 import { logger } from "./Logger";
 
 /**
@@ -12,6 +13,11 @@ import { logger } from "./Logger";
  * are logged: OAuth links carry state and codes in the query.
  */
 export function openInBrowser(url: string, source: string): Promise<boolean> {
+  if (!isExternallyOpenableUrl(url)) {
+    logger.warn(`[${source}] blocked non-http(s) external URL: ${describeUrl(url)}`);
+    return Promise.resolve(false);
+  }
+
   const shown = describeUrl(url);
   logger.info(`[${source}] opening in browser: ${shown}`);
 

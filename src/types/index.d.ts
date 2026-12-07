@@ -221,10 +221,6 @@ declare namespace Electron {
     on(channel: "newProject", listener: (event: IpcMainInvokeEvent) => void): this;
     on(channel: "closeCommunityTab", listener: (event: IpcMainInvokeEvent) => void): this;
     on(
-      channel: "updateVisibleNewProjectBtn",
-      listener: (event: IpcMainInvokeEvent, visible: boolean) => void,
-    ): this;
-    on(
       channel: "updateFullscreenMenuState",
       listener: (event: IpcMainInvokeEvent, state: Menu.State) => void,
     ): this;
@@ -326,10 +322,6 @@ declare namespace Electron {
   interface IpcRenderer extends NodeJS.EventEmitter {
     on(channel: "renderView", listener: (event: IpcRendererEvent, view: Types.View) => void): this;
     on(
-      channel: "updateVisibleNewProjectBtn",
-      listener: (event: IpcRendererEvent, visible: boolean) => void,
-    ): this;
-    on(
       channel: "setPanelScale",
       listener: (event: IpcRendererEvent, scale: number, height: number) => void,
     ): this;
@@ -355,8 +347,6 @@ declare namespace Electron {
       listener: (event: IpcRendererEvent, data: { id: number; isInVoiceCall: boolean }) => void,
     ): this;
 
-    on(channel: "windowDidMaximized", listener: (event: IpcRendererEvent) => void): this;
-    on(channel: "windowDidRestored", listener: (event: IpcRendererEvent) => void): this;
     on(
       channel: "isMainMenuOpen",
       listener: (event: IpcRendererEvent, isOpen: boolean) => void,
@@ -407,13 +397,10 @@ declare namespace Electron {
     send(channel: "newProject"): this;
     send(channel: "closeCommunityTab"): this;
     send(channel: "appExit"): this;
-    send(channel: "updateVisibleNewProjectBtn", visible: boolean): this;
     send(channel: "updateFullscreenMenuState", state: Menu.State): this;
 
     send(channel: "setClipboardData", data: WebApi.SetClipboardData): this;
     send(channel: "set-use-zenity", value: boolean): this;
-    send(channel: "windowDidMaximized"): this;
-    send(channed: "windowDidRestored"): this;
     send(channed: "windowClose", tabs: Types.TabFront[]): this;
 
     send(channed: "setInitialOptions", data: WebApi.SetInitOptions): this;
@@ -456,7 +443,6 @@ declare namespace Electron {
   interface WebContents extends NodeJS.EventEmitter {
     send(channel: "renderView", view: Types.View): void;
 
-    send(channel: "updateVisibleNewProjectBtn", visible: boolean): void;
     send(channel: "setPanelScale", scale: number, height: number): void;
     send(channel: "updateUiScale", scale: number): void;
     send(channel: "closeAllTab"): void;

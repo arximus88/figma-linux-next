@@ -132,7 +132,8 @@ export type SettingsEffect =
   | { type: "figmaAgent"; enabled: boolean }
   | { type: "trackpad"; pan: number; zoom: number; momentum: boolean; glide: number }
   | { type: "frameStyle" }
-  | { type: "panelLayout" };
+  | { type: "panelLayout" }
+  | { type: "fontDirs" };
 
 /**
  * Merge an edit into the current editable settings and list what has to react.
@@ -228,6 +229,9 @@ export function planSettingsUpdate(
     a.app.tabHoverPreviews !== b.app.tabHoverPreviews
   ) {
     effects.push({ type: "panelLayout" });
+  }
+  if (JSON.stringify(a.app.fontDirs) !== JSON.stringify(b.app.fontDirs)) {
+    effects.push({ type: "fontDirs" });
   }
 
   return { next, effects };

@@ -44,7 +44,7 @@ mock.module("electron", () => {
     net: { request: mock() },
     session: { defaultSession: { webRequest: { onHeadersReceived: mock() } } },
     protocol: { registerSchemesAsPrivileged: mock() },
-    ipcMain: { on: mock(), handle: mock(), removeHandler: mock() },
+    ipcMain: { on: mock(), off: mock(), handle: mock(), removeHandler: mock() },
     dialog: { showMessageBoxSync: mock(), showOpenDialogSync: mock() },
     BrowserWindow: class {
       static fromId = (): undefined => undefined;
@@ -1586,5 +1586,85 @@ describe("restore before figma.com accepts the session", () => {
     const tab = w.addTab("https://www.figma.com/design/a/x")!;
     w.onSessionStarted();
     expect(tab.pendingSessionReload).toBe(false);
+  });
+});
+
+describe("Issue #103: Window destroyed-state guards and closed teardown", () => {
+  test("allWebContentsIds returns [] when BrowserWindow is destroyed and skips destroyed child views", () => {
+    const w = new Window({} as any);
+    const tab = w.addTab("https://www.figma.com/design/abc/A")!;
+
+    // Initially includes panel, settings, changelog, mainTab, and the file tab
+    expect(w.allWebContentsIds).toContain(tab.webContentsId);
+
+    // Individually destroyed tab webContents is omitted without throwing
+    tab.view.webContents.isDestroyed = () => true;
+    Object.defineProperty(tab.view.webContents, "id", {
+      get() {
+        throw new TypeError("Object has been destroyed");
+      },
+    });
+    expect(w.allWebContentsIds).not.toContain(tab.webContentsId);
+
+    // Destroyed BrowserWindow returns [] without touching win.webContents
+    const bw = (w as any).window;
+    bw.isDestroyed = () => true;
+    Object.defineProperty(bw, "webContents", {
+      get() {
+        throw new TypeError("Object has been destroyed");
+      },
+    });
+    expect(w.allWebContentsIds).toEqual([]);
+    // Cached id remains readable for getState() even after BrowserWindow destruction
+    expect(w.id).toBe(1);
+    expect(w.getState().windowId).toBe(1);
+  });
+
+  test("BrowserWindow closed event tears down child views and cancels pending warm tab timer", () => {
+    const timers: Array<{ fn: () => void; cleared: boolean }> = [];
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    const setSpy = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void) => {
+      const entry = { fn, cleared: false };
+      timers.push(entry);
+      return entry as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout);
+    const clearSpy = spyOn(globalThis, "clearTimeout").mockImplementation(((handle: any) => {
+      if (handle && typeof handle === "object") handle.cleared = true;
+    }) as typeof clearTimeout);
+
+    try {
+      const w = new Window({} as any);
+      const settingsDestroy = spyOn((w as any).settingsView, "destroy");
+      w.setUserId("user-1"); // schedules a warm tab timer
+      const tab = w.addTab("https://www.figma.com/design/abc/A")!;
+
+      const bwOnCalls = ((w as any).window.on as ReturnType<typeof mock>).mock.calls;
+      const closedHandler = bwOnCalls.find((c: any[]) => c[0] === "closed")?.[1];
+      expect(typeof closedHandler).toBe("function");
+
+      // Simulate WM-driven BrowserWindow destruction (skips Window.close())
+      closedHandler();
+
+      expect(settingsDestroy).toHaveBeenCalledTimes(1);
+      expect(tab.view.webContents.destroy).toHaveBeenCalledTimes(1);
+      expect((w as any).tabManager.mainTab.view.webContents.destroy).toHaveBeenCalledTimes(1);
+
+      // Firing any remaining timers must not recreate a warm tab after teardown
+      const warmInit = spyOn((w as any).warmTabs, "initWarmTab");
+      for (const t of timers) {
+        if (!t.cleared) t.fn();
+      }
+      expect(warmInit).not.toHaveBeenCalled();
+
+      // Calling teardown a second time is a no-op
+      w.teardown();
+      expect(settingsDestroy).toHaveBeenCalledTimes(1);
+    } finally {
+      setSpy.mockRestore();
+      clearSpy.mockRestore();
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+    }
   });
 });

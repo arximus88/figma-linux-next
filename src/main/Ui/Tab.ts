@@ -14,6 +14,7 @@ import { preloadScriptPathDev, preloadScriptPathProd } from "Utils/Main";
 import {
   isDev,
   isFigmaRunUrl,
+  isFigmaWebUrl,
   isAppAuthRedeem,
   isFigmaDocLink,
   isFileBrowserUrl,
@@ -22,7 +23,6 @@ import {
   getEditorTypeFromUrl,
 } from "Utils/Common";
 import { NEW_FILE_TAB_TITLE } from "Const";
-import { dialogs } from "Main/Dialogs";
 import { logger } from "Main/Logger";
 
 /** Thumbnail width in device pixels: the card is 280 CSS px wide, so this stays crisp at 2×. */
@@ -79,6 +79,7 @@ export default class Tab {
 
   private _editorType: Types.EditorType | undefined;
   private _isLibrary = false;
+  private _webContentsId: number;
 
   constructor(private windowId: number) {
     this.initTab();
@@ -87,7 +88,7 @@ export default class Tab {
 
   /** The real, live webContents id — distinct from `id` (see nextLogicalTabId above). */
   public get webContentsId() {
-    return this.view.webContents.id;
+    return this._webContentsId;
   }
 
   public get editorType() {
@@ -187,6 +188,7 @@ export default class Tab {
       },
     });
     this.id = allocateLogicalTabId();
+    this._webContentsId = this.view.webContents.id;
 
     app.emit("requestBoundsForTabView", this.windowId);
   }
@@ -248,6 +250,20 @@ export default class Tab {
       event.preventDefault();
       return;
     }
+
+    if (!isFigmaWebUrl(newUrl)) {
+      logger.warn(
+        `[Tab ${this.id}] non-figma will-navigate: ${to ? `${to.origin}${to.pathname}` : newUrl}`,
+      );
+    }
+  }
+  private onWillRedirect(_event: Event, newUrl: string) {
+    if (!isFigmaWebUrl(newUrl)) {
+      const to = parseURL(newUrl);
+      logger.warn(
+        `[Tab ${this.id}] non-figma will-redirect: ${to ? `${to.origin}${to.pathname}` : newUrl}`,
+      );
+    }
   }
   private onNewWindow(window: BrowserWindow, details: DidCreateWindowDetails) {
     const url = details.url;
@@ -265,63 +281,6 @@ export default class Tab {
     if (isExternallyOpenableUrl(url)) {
       void openInBrowser(url, "Tab");
     }
-  }
-
-  private permissionHandler(
-    _webContents: WebContents,
-    permission:
-      | "clipboard-read"
-      | "clipboard-sanitized-write"
-      | "display-capture"
-      | "fullscreen"
-      | "geolocation"
-      | "idle-detection"
-      | "media"
-      | "mediaKeySystem"
-      | "midi"
-      | "midiSysex"
-      | "notifications"
-      | "pointerLock"
-      | "openExternal"
-      | "window-management"
-      | "unknown",
-    callback: (permissionGranted: boolean) => void,
-  ) {
-    const allowByDefault = [
-      "fullscreen",
-      "pointerLock",
-      "clipboard-read",
-      "clipboard-write",
-      "clipboard-sanitized-write",
-    ];
-
-    if (allowByDefault.includes(permission)) {
-      return callback(true);
-    }
-
-    if (permission === "media") {
-      if (this.isUsingMicrophone) {
-        return callback(true);
-      }
-
-      const id = dialogs.showMessageBoxSync({
-        type: "question",
-        title: "Figma",
-        message: "Microphone access required for voice call.",
-        detail: `Allow microphone access?`,
-        textOkButton: "Allow",
-        textCancelButton: "Deny",
-        defaultFocusedButton: "Ok",
-      });
-
-      if (id === 0) {
-        this.isUsingMicrophone = true;
-
-        return callback(true);
-      }
-    }
-
-    return callback(false);
   }
 
   private windowOpenHandler(details: HandlerDetails) {
@@ -351,14 +310,11 @@ export default class Tab {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (this.view.webContents as any).on("will-navigate", this.onMainWindowWillNavigate.bind(this));
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (this.view.webContents as any).on("will-redirect", this.onWillRedirect.bind(this));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (this.view.webContents as any).on("did-navigate-in-page", this.onDidNavigateInPage.bind(this));
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (this.view.webContents as any).on("dom-ready", this.onDomReady.bind(this));
     this.view.webContents.on("did-create-window", this.onNewWindow.bind(this));
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (this.view.webContents.session as any).setPermissionRequestHandler(
-      this.permissionHandler.bind(this),
-    );
   }
 }

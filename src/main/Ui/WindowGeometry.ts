@@ -20,7 +20,7 @@ export class WindowGeometry {
       x: 0,
       y: panelHeight,
       width: contentBounds.width || 1200,
-      height: (contentBounds.height || 900) - panelHeight,
+      height: Math.max(0, (contentBounds.height || 900) - panelHeight),
     };
   }
 }
