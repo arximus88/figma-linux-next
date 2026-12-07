@@ -310,11 +310,15 @@ export default class App {
       this.mcpServer.stop();
       void this.figmaAgent.stop();
       this.windowManager.saveState();
+      this.windowManager.markQuitting();
       await storage.save();
       process.send(Const.DEV_RELAUNCH_MESSAGE);
       return;
     }
 
+    this.windowManager.saveState();
+    this.windowManager.markQuitting();
+    await storage.save();
     app.relaunch();
     app.quit();
   }
@@ -326,6 +330,10 @@ export default class App {
     this.mcpServer.stop();
     void this.figmaAgent.stop();
     this.windowManager.saveState();
+    // Mark quitting BEFORE app.quit() closes windows one by one: otherwise the
+    // last window's `closed` teardown would overwrite windowsState with only
+    // that final window instead of the full multi-window snapshot saved above.
+    this.windowManager.markQuitting();
     await storage.save();
 
     app.quit();
@@ -335,6 +343,12 @@ export default class App {
     app.whenReady().then(this.ready.bind(this));
     app.on("second-instance", this.secondInstance.bind(this));
     app.on("window-all-closed", this.onWindowAllClosed.bind(this));
+    app.on("before-quit", () => {
+      if (!this.windowManager.isQuitting()) {
+        this.windowManager.saveState();
+        this.windowManager.markQuitting();
+      }
+    });
     app.on("relaunchApp", this.relaunchApp.bind(this));
     app.on("signOut", () => this.authController.logout());
     app.on("quitApp", this.quitApp.bind(this));

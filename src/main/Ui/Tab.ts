@@ -79,6 +79,7 @@ export default class Tab {
 
   private _editorType: Types.EditorType | undefined;
   private _isLibrary = false;
+  private _webContentsId: number;
 
   constructor(private windowId: number) {
     this.initTab();
@@ -87,7 +88,7 @@ export default class Tab {
 
   /** The real, live webContents id — distinct from `id` (see nextLogicalTabId above). */
   public get webContentsId() {
-    return this.view.webContents.id;
+    return this._webContentsId;
   }
 
   public get editorType() {
@@ -187,6 +188,7 @@ export default class Tab {
       },
     });
     this.id = allocateLogicalTabId();
+    this._webContentsId = this.view.webContents.id;
 
     app.emit("requestBoundsForTabView", this.windowId);
   }

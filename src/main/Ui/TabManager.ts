@@ -45,10 +45,12 @@ export default class TabManager {
   private webContentsIndex: Map<number, number> = new Map();
 
   public get mainTabWebContentId() {
-    return this.mainTab.view.webContents.id;
+    const wc = this.mainTab.view.webContents;
+    return wc.isDestroyed() ? undefined : wc.id;
   }
   public get communityTabWebContentId() {
-    return this.communityTab ? this.communityTab.view.webContents.id : undefined;
+    const wc = this.communityTab?.view.webContents;
+    return wc && !wc.isDestroyed() ? wc.id : undefined;
   }
 
   constructor(private windowId: number) {
@@ -266,6 +268,7 @@ export default class TabManager {
     this.communityTab = new CommunityTab(this.windowId);
   }
   public closeCommunityTab() {
+    if (!this.communityTab) return;
     if (this.communityTab.view.webContents && !this.communityTab.view.webContents.isDestroyed()) {
       this.communityTab.view.webContents.destroy();
     }

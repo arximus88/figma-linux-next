@@ -15,8 +15,40 @@ import { logger } from "Main/Logger";
 type MICO = MenuItemConstructorOptions;
 
 export default class MenuManager {
-  private menu: Menu;
-  private _menu: Map<number, Menu.State> = new Map();
+  private menu: Menu | undefined;
+  /** Per-window built Menu + serialized signature of the rendered inputs, so
+   *  each window pops up its own menu and redundant updateFullscreenMenuState
+   *  IPC (~150/min while zooming/editing) does not rebuild native GTK menus. */
+  private windowMenus: Map<number, { menu: Menu; key: string }> = new Map();
+  /** Per-window -> per-tab pluginMenuData (the only field from Figma's
+   *  updateFullscreenMenuState that getMenu() renders). */
+  private tabMenus: Map<number, Map<number, Menu.MenuItem[] | undefined>> = new Map();
+
+  private menuSignature(state?: Menu.State): string {
+    return JSON.stringify({
+      closeTab: Boolean(state?.actionCheckedState?.["close-tab"]),
+      recent: (state?.recentClosedTabsMenuData ?? []).map((t) => [
+        t.title ?? "",
+        t.url ?? "",
+        t.groupId ?? "",
+      ]),
+      plugins: state?.pluginMenuData ?? null,
+    });
+  }
+
+  /**
+   * Build and cache a window's menu only when its rendered inputs changed.
+   * Returns null when the existing menu for `windowId` is already identical.
+   */
+  public getMenuIfChanged(windowId: number, state?: Menu.State): Menu | null {
+    const key = this.menuSignature(state);
+    if (this.windowMenus.get(windowId)?.key === key) {
+      return null;
+    }
+    const menu = this.getMenu(state);
+    this.windowMenus.set(windowId, { menu, key });
+    return menu;
+  }
 
   public getMenu(state?: Menu.State): Menu {
     const template: MICO[] = [
@@ -30,7 +62,7 @@ export default class MenuManager {
       this.item("Open File URL from Clipboard", "openFileUrlClipboard", "Ctrl+Alt+U"),
       { type: "separator" },
       this.item("Close Window", "closeCurrentWindow", "Ctrl+Shift+W"),
-      this.item("Close Tab", "closeCurrentTab", "Ctrl+W", state?.actionCheckedState["close-tab"]),
+      this.item("Close Tab", "closeCurrentTab", "Ctrl+W", state?.actionCheckedState?.["close-tab"]),
       this.item("Reopen Closed Tab", "reopenClosedTab", "Ctrl+Shift+T"),
       // hidden items
       this.item("Fullscreen", "toggleWindowFullscreen", "F11", true, false),
@@ -87,12 +119,15 @@ export default class MenuManager {
     anchor: Types.MenuAnchor | null,
     callback?: () => void,
   ) {
+    if (window.isDestroyed()) return;
+    const menu = this.windowMenus.get(window.id)?.menu ?? this.menu;
+    if (!menu) return;
     const position = mainMenuPosition(
       anchor,
       window.getBounds().width,
       storage.settings.app.panelHeight,
     );
-    this.menu.popup({ callback, window, ...position });
+    menu.popup({ callback, window, ...position });
   }
 
   public openMainTabMenuHandler(window: BrowserWindow, tabId: number, url: string) {
@@ -290,18 +325,31 @@ export default class MenuManager {
     });
   }
 
-  public getTabMenu(tabId: number) {
-    return this._menu.get(tabId);
+  public getTabMenu(
+    windowId: number,
+    tabId: number,
+  ): Pick<Menu.State, "pluginMenuData"> | undefined {
+    const pluginMenuData = this.tabMenus.get(windowId)?.get(tabId);
+    return pluginMenuData !== undefined ? { pluginMenuData } : undefined;
   }
-  public setTabMenu(tabId: number, menu: Menu.State) {
-    let state = this._menu.get(tabId) ?? {};
-
-    state = {
-      ...state,
-      ...menu,
-    };
-
-    this._menu.set(tabId, state);
+  public setTabMenu(windowId: number, tabId: number, menu: Menu.State) {
+    if (!menu || !("pluginMenuData" in menu)) return;
+    let byTab = this.tabMenus.get(windowId);
+    if (!byTab) {
+      byTab = new Map();
+      this.tabMenus.set(windowId, byTab);
+    }
+    byTab.set(tabId, menu.pluginMenuData);
+  }
+  public deleteTabMenu(windowId: number, tabId: number) {
+    this.tabMenus.get(windowId)?.delete(tabId);
+  }
+  public clearTabMenus(windowId: number) {
+    this.tabMenus.delete(windowId);
+  }
+  public deleteWindow(windowId: number) {
+    this.windowMenus.delete(windowId);
+    this.tabMenus.delete(windowId);
   }
 
   private item(

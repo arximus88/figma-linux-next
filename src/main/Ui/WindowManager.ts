@@ -30,6 +30,9 @@ export default class WindowManager {
   private windows: Map<number, Window> = new Map();
   // Set by TrayManager: with a tray icon the process outlives its last window.
   private keepAliveWithoutWindows = false;
+  // Set when App is quitting/relaunching so per-window `closed` teardowns do
+  // not overwrite the multi-window windowsState snapshot with the last window.
+  private quitting = false;
   private closedTabs: Map<string, Types.SavedTab> = new Map();
 
   constructor() {
@@ -60,6 +63,7 @@ export default class WindowManager {
 
   public getWindowByWebContentsId(webContentsId: number): Window | undefined {
     for (const [_, window] of this.windows) {
+      if (window.isDestroyed) continue;
       if (window.allWebContentsIds.includes(webContentsId)) {
         return window;
       }
@@ -161,7 +165,9 @@ export default class WindowManager {
 
   public closeTabOnAllWindows() {
     for (const [_, window] of this.windows) {
+      if (window.isDestroyed) continue;
       window.closeAllTab(null);
+      this.menuManager.clearTabMenus(window.id);
     }
   }
 
@@ -230,8 +236,19 @@ export default class WindowManager {
     this.keepAliveWithoutWindows = keep;
   }
 
+  public markQuitting() {
+    this.quitting = true;
+  }
+
+  public isQuitting(): boolean {
+    return this.quitting;
+  }
+
   public hasWindows(): boolean {
-    return this.windows.size > 0;
+    for (const window of this.windows.values()) {
+      if (!window.isDestroyed) return true;
+    }
+    return false;
   }
 
   public focusLastWindow() {
@@ -278,17 +295,14 @@ export default class WindowManager {
   }
 
   public newWindow(windowState: Types.WindowState = WINDOW_DEFAULT_OPTIONS) {
-    const menu = this.menuManager.getMenu({
-      recentClosedTabsMenuData: this.closedTabsForMenu,
-      actionCheckedState: {
-        "close-tab": false,
-      },
-    });
-
     const window = new Window(windowState);
 
     this.lastFocusedwindowId = window.id;
     this.windows.set(window.id, window);
+    // Catch WM-initiated closes (Alt+F4, Hyprland killactive, dock) which
+    // bypass windowClose() and would otherwise leave a destroyed Window in
+    // this.windows and its child WebContentsViews alive in memory.
+    window.win.once("closed", () => this.onWindowClosed(window.id));
     app.emit("windowsChanged");
 
     // Force initial bounds update now that the window is registered
@@ -300,6 +314,16 @@ export default class WindowManager {
       windowState.x = bounds.x;
       windowState.y = bounds.y;
     }
+
+    const menuState: Menu.State = {
+      recentClosedTabsMenuData: this.closedTabsForMenu,
+      actionCheckedState: {
+        "close-tab": false,
+      },
+    };
+    const menu =
+      this.menuManager.getMenuIfChanged(window.id, menuState) ??
+      this.menuManager.getMenu(menuState);
 
     window.focus();
     window.setMenu(menu);
@@ -440,17 +464,15 @@ export default class WindowManager {
 
   private openUrlInNewTab(url: string) {
     const window = this.windows.get(this.lastFocusedwindowId);
-
-    window.openUrl(url);
+    window?.openUrl(url);
   }
   private openUrlFromCommunity(url: string) {
     const window = this.windows.get(this.lastFocusedwindowId);
-
-    window.openUrlFromCommunity(url);
+    window?.openUrlFromCommunity(url);
   }
   private sendWindowBoundsToTabs(windowId: number) {
     for (const [id, window] of this.windows) {
-      if (id === windowId) {
+      if (id === windowId && !window.isDestroyed) {
         window.updateTabsBounds();
       }
     }
@@ -458,17 +480,15 @@ export default class WindowManager {
 
   private newFile(_: WebContents) {
     const window = this.windows.get(this.lastFocusedwindowId);
-
-    window.newProject();
+    window?.newProject();
   }
   private reloadTabFromMenu(tabId: number) {
     const window = this.windows.get(this.lastFocusedwindowId);
-
-    window.reloadTab(tabId);
+    window?.reloadTab(tabId);
   }
   private closeTabFromMenu(windowId: number, tabId: number) {
     const window = this.windows.get(windowId || this.lastFocusedwindowId);
-
+    if (!window) return;
     this.handleCloseTab(window, tabId);
   }
   private focusNextTabFromMenu(windowId: number) {
@@ -494,17 +514,18 @@ export default class WindowManager {
     }
   }
   private closeCurrentWindowFromMenu(windowId: number) {
-    void this.windowClose(windowId);
+    const targetId = windowId || this.lastFocusedwindowId;
+    if (targetId !== undefined) {
+      void this.windowClose(targetId);
+    }
   }
   private toggleCurrentWindowFullscreen(event: IpcMainEvent) {
-    const window = this.getWindowByWebContentsId(event.sender.id || this.lastFocusedwindowId);
-
-    window.toggleFullScreen();
+    const window = this.getWindowByWebContentsId(event.sender.id);
+    window?.toggleFullScreen();
   }
   private toggleCurrentWindowFullscreenFromMenu(windowId: number) {
     const window = this.windows.get(windowId || this.lastFocusedwindowId);
-
-    window.toggleFullScreen();
+    window?.toggleFullScreen();
   }
   private reopenClosedTabFromMenu(windowId: number) {
     const window = this.windows.get(windowId || this.lastFocusedwindowId);
@@ -518,10 +539,12 @@ export default class WindowManager {
     const tabInfo = this.closedTabs.get(last)!;
     this.closedTabs.delete(last);
     storage.settings.app.recentlyClosedTabs = this.closedTabsForMenu;
+    this.refreshMenusAllWindows();
 
     window.addTab(tabInfo.url, tabInfo.title, tabInfo.groupId);
   }
   private handleCloseTab(window: Window, tabId: number) {
+    if (!window) return;
     const tabInfo = window.getTabInfo(tabId);
 
     if (tabInfo && tabInfo.title !== NEW_FILE_TAB_TITLE) {
@@ -535,14 +558,15 @@ export default class WindowManager {
 
     storage.settings.app.recentlyClosedTabs = this.closedTabsForMenu;
 
+    this.menuManager.deleteTabMenu(window.id, tabId);
     window.closeTab(tabId);
     window.tabWasClosed(tabId);
+    this.refreshMenusAllWindows();
   }
 
   private chromeGpu(windowId: number) {
     const window = this.windows.get(windowId || this.lastFocusedwindowId);
-
-    window.addTab(CHROME_GPU, CHROME_GPU);
+    window?.addTab(CHROME_GPU, CHROME_GPU);
   }
   private async openFileUrlClipboard() {
     const window = this.windows.get(this.lastFocusedwindowId);
@@ -552,13 +576,11 @@ export default class WindowManager {
   }
   private openFileBrowser() {
     const window = this.windows.get(this.lastFocusedwindowId);
-
-    window.setFocusToMainTab();
+    window?.setFocusToMainTab();
   }
   private restoreClosedTab(windowId: number, title: string, uri: string, groupId?: string) {
     const window = this.windows.get(windowId || this.lastFocusedwindowId);
-
-    window.addTab(uri, title, groupId);
+    window?.addTab(uri, title, groupId);
   }
   private openDevTools(event: IpcMainEvent, mode: "right" | "bottom" | "undocked" | "detach") {
     if (event.sender) {
@@ -568,23 +590,20 @@ export default class WindowManager {
 
   private closeTab(_: IpcMainEvent, tabId: number) {
     const window = this.windows.get(this.lastFocusedwindowId);
-
+    if (!window) return;
     this.handleCloseTab(window, tabId);
   }
   private closeCommunityTab(_: IpcMainEvent) {
     const window = this.windows.get(this.lastFocusedwindowId);
-
-    window.closeCommunityTab();
+    window?.closeCommunityTab();
   }
   private setFocusToCommunityTab(_: IpcMainEvent) {
     const window = this.windows.get(this.lastFocusedwindowId);
-
-    window.setFocusToCommunityTab();
+    window?.setFocusToCommunityTab();
   }
   private setTabFocus(_: IpcMainEvent, tabId: number) {
     const window = this.windows.get(this.lastFocusedwindowId);
-
-    window.setTabFocus(tabId);
+    window?.setTabFocus(tabId);
   }
 
   private tabHoverStart(event: IpcMainEvent, tabId: unknown, anchor: unknown) {
@@ -617,14 +636,15 @@ export default class WindowManager {
   private windowFocus(windowId: number) {
     this.lastFocusedwindowId = windowId;
   }
-  private handlerWindowClose(_: IpcMainEvent, tabs: Types.TabFront[]) {
-    this.sortTabs(this.lastFocusedwindowId, tabs);
-    void this.windowClose(this.lastFocusedwindowId);
+  private handlerWindowClose(event: IpcMainEvent, tabs: Types.TabFront[]) {
+    const window = this.getWindowByWebContentsId(event.sender.id);
+    if (!window) return;
+    window.sortTabs(tabs);
+    void this.windowClose(window.id);
   }
   private sortTabs(windowId: number, tabs: Types.TabFront[]) {
     const window = this.windows.get(windowId);
-
-    window.sortTabs(tabs);
+    window?.sortTabs(tabs);
   }
 
   // Live drag reorder from the panel: reorder this window's tab Map immediately
@@ -705,11 +725,34 @@ export default class WindowManager {
     this.closing.add(windowId);
     await window.flushSettings();
     this.closing.delete(windowId);
-    window.close();
 
-    if (this.windows.size === 1) {
+    this.finalizeWindowClose(windowId, { closeBrowserWindow: true });
+  }
+
+  /**
+   * Called from BrowserWindow's `closed` event. No-op when windowClose()
+   * already removed this window; otherwise handles WM-initiated closes
+   * (Alt+F4, Hyprland killactive, dock) so child WebContentsViews are torn
+   * down, the last window's state is snapshotted, and the dead Window never
+   * lingers in `this.windows`.
+   */
+  private onWindowClosed(windowId: number) {
+    this.finalizeWindowClose(windowId, { closeBrowserWindow: false });
+  }
+
+  private finalizeWindowClose(windowId: number, options: { closeBrowserWindow: boolean }) {
+    const window = this.windows.get(windowId);
+    if (!window) return;
+
+    if (options.closeBrowserWindow) {
+      window.close();
+    } else {
+      window.teardown();
+    }
+
+    if (this.windows.size === 1 && !this.quitting) {
       // Snapshot state while the closing window is still in the map.
-      // app.emit("quitApp") below triggers App.quitApp → saveState(),
+      // app.emit("quitApp") / window-all-closed below runs saveState(),
       // which iterates this.windows; if we deleted first, the only
       // window would be gone and windowsState would persist as {},
       // defeating the "saveLastOpenedTabs" setting.
@@ -717,19 +760,30 @@ export default class WindowManager {
     }
 
     this.windows.delete(windowId);
+    this.menuManager.deleteWindow(windowId);
+
+    if (this.lastFocusedwindowId === windowId) {
+      this.lastFocusedwindowId = [...this.windows.keys()].at(-1);
+    }
+
     app.emit("windowsChanged");
 
-    if (this.windows.size === 0 && !this.keepAliveWithoutWindows) {
+    if (
+      options.closeBrowserWindow &&
+      this.windows.size === 0 &&
+      !this.keepAliveWithoutWindows &&
+      !this.quitting
+    ) {
       app.emit("quitApp");
     }
   }
   private setFocusToMainTab(_: IpcMainEvent) {
     const window = this.windows.get(this.lastFocusedwindowId);
-
-    window.setFocusToMainTab();
+    window?.setFocusToMainTab();
   }
   private openTabMenuHandler(_: IpcMainEvent, tabId: number) {
     const window = this.windows.get(this.lastFocusedwindowId);
+    if (!window) return;
     const tabInfo = window.getTabInfo(tabId);
     if (!tabInfo) return;
 
@@ -748,12 +802,14 @@ export default class WindowManager {
   }
   private openMainTabMenuHandler(_: IpcMainEvent) {
     const window = this.windows.get(this.lastFocusedwindowId);
+    if (!window) return;
     const mainTabInfo = window.mainTabInfo;
 
     this.menuManager.openMainTabMenuHandler(window.win, mainTabInfo.id, mainTabInfo.url);
   }
   private openCommunityTabMenuHandler(_: IpcMainEvent) {
     const window = this.windows.get(this.lastFocusedwindowId);
+    if (!window) return;
     const communityTabInfo = window.communityTabInfo;
 
     this.menuManager.openCommunityTabMenuHandler(
@@ -768,79 +824,87 @@ export default class WindowManager {
     actionCheckedState: { [key: string]: boolean } = {},
   ) {
     const window = this.windows.get(windowId || this.lastFocusedwindowId);
+    if (!window || window.isDestroyed) return;
+
     let state: Menu.State = {
       recentClosedTabsMenuData: this.closedTabsForMenu,
       actionCheckedState,
     };
 
     if (tabId) {
-      const tabMenuState = this.menuManager.getTabMenu(tabId);
+      const tabMenuState = this.menuManager.getTabMenu(window.id, tabId);
       state = {
         ...state,
         ...tabMenuState,
         actionCheckedState: {
           ...(state?.actionCheckedState ?? {}),
-          ...(tabMenuState?.actionCheckedState ?? {}),
           "close-tab": true,
         },
       };
     }
 
-    const menu = this.menuManager.getMenu(state);
-
-    window.setMenu(menu);
+    const menu = this.menuManager.getMenuIfChanged(window.id, state);
+    if (menu) {
+      window.setMenu(menu);
+    }
+  }
+  private refreshMenusAllWindows() {
+    for (const [id, window] of this.windows) {
+      if (window.isDestroyed) continue;
+      const target = window.getMenuTarget();
+      this.needUpdateMenu(id, target.tabId, { "close-tab": target.closeTabEnabled });
+    }
   }
   private newProject(_: IpcMainEvent) {
     const window = this.windows.get(this.lastFocusedwindowId);
-
-    window.newProject();
+    window?.newProject();
   }
   private closeAllTab() {
     const window = this.windows.get(this.lastFocusedwindowId);
     if (window) {
       window.closeAllTab(null);
+      this.menuManager.clearTabMenus(window.id);
     }
   }
 
   private handlePluginManageAction() {
     const window = this.windows.get(this.lastFocusedwindowId);
-
-    window.handlePluginManageAction("manage");
+    window?.handlePluginManageAction("manage");
   }
   private handleWidgetManageAction() {
     const window = this.windows.get(this.lastFocusedwindowId);
-
-    window.handlePluginManageAction("manage-widgets");
+    window?.handlePluginManageAction("manage-widgets");
   }
   private handlePluginMenuAction(windowId: number, pluginMenuAction: Menu.MenuAction) {
     const window = this.windows.get(windowId ?? this.lastFocusedwindowId);
-
-    window.handlePluginMenuAction(pluginMenuAction);
+    window?.handlePluginMenuAction(pluginMenuAction);
   }
   private toggleSettingsDevTools(windowId: number, _webContentId: number) {
     const window = this.windows.get(windowId || this.lastFocusedwindowId);
-
-    window.toggleSettingsDevTools();
+    window?.toggleSettingsDevTools();
   }
   private toggleCurrentTabDevTools(windowId: number, _webContentsId: number) {
     const window = this.windows.get(windowId || this.lastFocusedwindowId);
-
-    window.toggleCurrentTabDevTools();
+    window?.toggleCurrentTabDevTools();
   }
   private toggleCurrentWindowDevTools(windowId: number, _webContentId: number) {
     const window = this.windows.get(windowId || this.lastFocusedwindowId);
-
-    window.toggleDevTools();
+    window?.toggleDevTools();
   }
   private updateFullscreenMenuState(event: IpcMainEvent, state: Menu.State) {
     const window = this.getWindowByWebContentsId(event.sender.id);
+    if (!window) return;
     // Menu/panel state is keyed by the logical tab id, not the real
-    // webContents id this event arrived on (see Tab.ts).
-    const tabId = window?.getTabByWebContentsId(event.sender.id)?.id ?? event.sender.id;
+    // webContents id this event arrived on (see Tab.ts). Ignore senders that
+    // aren't a live file tab (e.g. warm tab or closing view).
+    const tab = window.getTabByWebContentsId(event.sender.id);
+    if (!tab) return;
 
-    this.menuManager.setTabMenu(tabId, state);
+    this.menuManager.setTabMenu(window.id, tab.id, state);
 
-    this.needUpdateMenu(window.id, tabId);
+    if (window.isFocusedTab(event.sender.id)) {
+      this.needUpdateMenu(window.id, tab.id);
+    }
   }
 
   private setIsInVoiceCall(event: IpcMainEvent, isInVoiceCall: boolean) {
@@ -927,24 +991,20 @@ export default class WindowManager {
   }
   private openFile(event: IpcMainEvent, ...args: string[]) {
     const window = this.getWindowByWebContentsId(event.sender.id);
-
-    window.openFile(event, ...args);
+    window?.openFile(event, ...args);
   }
   private openCommunity(event: IpcMainEvent, args: WebApi.OpenCommunity) {
     const window = this.getWindowByWebContentsId(event.sender.id);
-
-    window.openCommunity(args);
+    window?.openCommunity(args);
   }
   private updateVisibleNewProjectBtn(event: IpcMainEvent, visible: boolean) {
     const window = this.getWindowByWebContentsId(event.sender.id);
-
-    window.updateVisibleNewProjectBtn(event, visible);
+    window?.updateVisibleNewProjectBtn(event, visible);
   }
 
   private handleFrontReady(event: IpcMainEvent) {
     const window = this.getWindowByWebContentsId(event.sender.id);
-
-    window.handleFrontReady();
+    window?.handleFrontReady();
   }
   private openMainMenuHandler(event: IpcMainEvent, anchor?: unknown) {
     const window = this.getWindowByWebContentsId(event.sender.id);
@@ -966,8 +1026,7 @@ export default class WindowManager {
   }
   private handleCallbackForTab(webContentsId: number, cbId: number, args: unknown) {
     const window = this.getWindowByWebContentsId(webContentsId);
-
-    window.handleCallbackForTab(webContentsId, cbId, args);
+    window?.handleCallbackForTab(webContentsId, cbId, args);
   }
   private windowMinimize(event: IpcMainEvent) {
     const window = this.getWindowByWebContentsId(event.sender.id);
@@ -985,8 +1044,7 @@ export default class WindowManager {
   }
   private setLoading(event: IpcMainEvent, args: WebApi.SetLoading) {
     const window = this.getWindowByWebContentsId(event.sender.id);
-
-    window.setLoading(event, args);
+    window?.setLoading(event, args);
   }
 
   // ── App-level Events (menu actions, window lifecycle) ─────────────

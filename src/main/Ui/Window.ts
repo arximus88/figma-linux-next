@@ -61,6 +61,7 @@ const EXPORT_QUEUE_ATTACH_TIMEOUT_MS = 8000;
 const NODE_NAVIGATION_STEP_MS = 1500;
 
 export default class Window {
+  public readonly id: number;
   private window: BrowserWindow;
   private geometry: WindowGeometry;
   private tabManager: TabManager;
@@ -91,6 +92,9 @@ export default class Window {
   // not overwritten by the BrowserWindow `close` event firing later with
   // an already-cleared tabs map.
   private stateCached = false;
+  // Idempotency guard for teardown() so both close() and BrowserWindow `closed`
+  // can safely invoke it without double-destroying views.
+  private tornDown = false;
   /** Settings' pending edit was written; the window may close (see flushSettings). */
   private settingsFlushed = false;
   /** The panel page has loaded; until then a link waits (see openUrl). */
@@ -98,6 +102,7 @@ export default class Window {
 
   private _userId: string;
   private shown = false;
+  private showFallbackTimer: ReturnType<typeof setTimeout> | undefined;
   // Saved tabs held back until figma.com accepts the session (restoreTabsUntilSession).
   private gatedRestore: {
     loadIds: number[];
@@ -129,6 +134,7 @@ export default class Window {
       ...state,
       webPreferences: WINDOW_DEFAULT_OPTIONS.webPreferences,
     });
+    this.id = this.window.id;
     this.geometry = new WindowGeometry(this.window);
     this.tabManager = new TabManager(this.window.id);
     this.tabManager.mainTab.onSessionStateChange = (state) => this.onMainTabSessionState(state);
@@ -177,7 +183,7 @@ export default class Window {
     // it lands on Vite's empty HTML before Svelte mounts, producing a flash of
     // a white top strip. The fallback timer guards against a broken renderer
     // leaving the window hidden forever.
-    setTimeout(() => this.revealIfHidden(), Window.SHOW_FALLBACK_MS);
+    this.showFallbackTimer = setTimeout(() => this.revealIfHidden(), Window.SHOW_FALLBACK_MS);
   }
 
   private revealIfHidden() {
@@ -186,17 +192,21 @@ export default class Window {
     this.window.show();
   }
 
-  public get id() {
-    return this.window.id;
+  public get isDestroyed(): boolean {
+    return this.window.isDestroyed();
   }
-  public get webContentId() {
-    return this.window.webContents.id;
+  public get webContentId(): number | undefined {
+    if (this.window.isDestroyed()) return undefined;
+    const wc = this.window.webContents;
+    return wc && !wc.isDestroyed?.() ? wc.id : undefined;
   }
-  public get settingsViewId() {
-    return this.settingsView.view.webContents.id;
+  public get settingsViewId(): number | undefined {
+    const wc = this.settingsView.view.webContents;
+    return wc && !wc.isDestroyed?.() ? wc.id : undefined;
   }
-  public get changelogViewId() {
-    return this.changelogView.view.webContents.id;
+  public get changelogViewId(): number | undefined {
+    const wc = this.changelogView.view.webContents;
+    return wc && !wc.isDestroyed?.() ? wc.id : undefined;
   }
   public get mainTabInfo() {
     return {
@@ -218,30 +228,32 @@ export default class Window {
   public get win() {
     return this.window;
   }
-  public get allWebContentsIds() {
+  public get allWebContentsIds(): number[] {
+    if (this.window.isDestroyed()) return [];
+    const ids = new Set<number>();
+    const addIfAlive = (wc: WebContents | undefined | null) => {
+      if (wc && !wc.isDestroyed?.()) {
+        ids.add(wc.id);
+      }
+    };
+
+    addIfAlive(this.window.webContents);
+    addIfAlive(this.settingsView.view.webContents);
+    addIfAlive(this.changelogView.view.webContents);
+    addIfAlive(this.tabManager.mainTab.view.webContents);
+    addIfAlive(this.tabManager.communityTab?.view.webContents);
+    addIfAlive(this.tabPreview?.view.webContents);
+    addIfAlive(this.tabGroupPrompt?.view.webContents);
+
     // Live tabs only — a tab's `.id` is a logical id, not its real
     // webContents id, and a lazily restored shell has no webContents at all,
     // so this can no longer just be `this.tabs.keys()` (see Tab.ts).
-    const liveWebContentsIds = [...this.tabs.values()]
-      .filter((tab): tab is Tab => tab instanceof Tab)
-      .map((tab) => tab.webContentsId);
-    const ids = new Set<number>([
-      this.webContentId,
-      this.settingsViewId,
-      this.changelogViewId,
-      this.tabManager.mainTabWebContentId,
-      ...liveWebContentsIds,
-    ]);
+    for (const tab of this.tabs.values()) {
+      if (tab instanceof Tab) {
+        addIfAlive(tab.view.webContents);
+      }
+    }
 
-    if (this.tabManager.communityTabWebContentId) {
-      ids.add(this.tabManager.communityTabWebContentId);
-    }
-    if (this.tabPreview) {
-      ids.add(this.tabPreview.webContentsId);
-    }
-    if (this.tabGroupPrompt) {
-      ids.add(this.tabGroupPrompt.webContentsId);
-    }
     // Include warm tab so IPC messages from it can be routed to this window
     const warmId = this.warmTabs.activeWebContentsId;
     if (warmId !== null) {
@@ -370,8 +382,10 @@ export default class Window {
 
     if (!storage.settings.app.lazyRestoreTabs) {
       setTimeout(() => {
+        if (this.window.isDestroyed()) return;
         tabs.forEach((tab, i) => {
           setTimeout(() => {
+            if (this.window.isDestroyed()) return;
             this.addTab(tab.url, tab.title, tab.groupId);
             if (i + 1 === tabs.length) {
               this.setTabFocusByPath(this.state.lastActiveTabPath);
@@ -731,6 +745,7 @@ export default class Window {
   }
 
   public focus() {
+    if (this.window.isDestroyed()) return;
     // Reached from the tray as well, where the window may be minimised or
     // hidden — focus() alone does not un-minimise on any platform.
     if (this.window.isMinimized()) this.window.restore();
@@ -883,7 +898,9 @@ export default class Window {
   }
   public openMainMenuCloseHandler() {
     setTimeout(() => {
-      this.window.webContents.send("isMainMenuOpen", false);
+      if (!this.window.isDestroyed() && !this.window.webContents.isDestroyed?.()) {
+        this.window.webContents.send("isMainMenuOpen", false);
+      }
     }, 150);
   }
   public hasWebContentId(webContentsId: number) {
@@ -1353,7 +1370,9 @@ export default class Window {
     this.panelLoaded = true;
   }
   public setMenu(menu: Menu) {
-    this.window.setMenu(menu);
+    if (!this.window.isDestroyed()) {
+      this.window.setMenu(menu);
+    }
   }
   public closeNewFileTab() {
     const newFileTab = this.tabManager.getByTitle(NEW_FILE_TAB_TITLE);
@@ -1442,6 +1461,21 @@ export default class Window {
   }
   public getLatestFocusedTabId() {
     return this.tabManager.lastFocusedTab;
+  }
+
+  /** Menu context for whichever view is currently shown in this window. */
+  public getMenuTarget(): { tabId?: number; closeTabEnabled: boolean } {
+    if (this.settingsTab.isShown) {
+      return { closeTabEnabled: true };
+    }
+    const id = this.tabManager.lastFocusedTab;
+    if (!id || id === this.tabManager.mainTab.id) {
+      return { closeTabEnabled: false };
+    }
+    if (this.tabManager.communityTab && id === this.tabManager.communityTab.id) {
+      return { closeTabEnabled: true };
+    }
+    return { tabId: id, closeTabEnabled: true };
   }
 
   /**
@@ -1751,21 +1785,39 @@ export default class Window {
     this.window.webContents.send("tabGroupsChanged", this.getTabGroups());
   }
 
-  public close() {
-    // Snapshot state while tabs are still alive. tabManager.closeAll()
-    // below clears the tabs map; without this explicit call the snapshot
-    // taken by the `close` event handler would see tabs:[] and overwrite
-    // any previously persisted "saveLastOpenedTabs" payload with an empty
-    // list. The stateCached guard then makes the event-driven call a no-op.
-    this.cacheStateBeforeClose();
+  /**
+   * Release every child WebContentsView, listener and pending timer owned by
+   * this window. Idempotent — called both from close() (app-driven close) and
+   * from BrowserWindow's `closed` event (WM-driven close such as Alt+F4 or
+   * Hyprland killactive, which bypasses close()). Electron does not destroy
+   * child WebContentsViews when their host BrowserWindow closes, so skipping
+   * this leaks every tab, overlay and IPC listener.
+   */
+  public teardown() {
+    if (this.tornDown) return;
+    this.tornDown = true;
 
+    clearTimeout(this.showFallbackTimer);
+    clearTimeout(this.gatedRestoreTimer);
     this.warmTabs.destroy();
     this.modalViews.destroy();
     this.settingsView.destroy();
     this.tabPreview?.destroy();
     this.tabGroupPrompt?.destroy();
     this.tabManager.closeAll();
-    this.window.close();
+  }
+
+  public close() {
+    // Snapshot state while tabs are still alive. tabManager.closeAll()
+    // inside teardown() clears the tabs map; without this explicit call the
+    // snapshot taken by the `close` event handler would see tabs:[] and
+    // overwrite any previously persisted "saveLastOpenedTabs" payload with an
+    // empty list. The stateCached guard then makes the event-driven call a no-op.
+    this.cacheStateBeforeClose();
+    this.teardown();
+    if (!this.window.isDestroyed()) {
+      this.window.close();
+    }
   }
 
   private get figmaThemeBgColor(): string {
@@ -1787,12 +1839,28 @@ export default class Window {
       }
       this.cacheStateBeforeClose();
     });
+    this.window.on("closed", () => {
+      this.teardown();
+    });
     this.window.on("resize", this.updateTabsBounds.bind(this));
-    this.window.on("maximize", () => setTimeout(this.updateAllTabsBounds.bind(this), 100));
-    this.window.on("unmaximize", () => setTimeout(this.updateAllTabsBounds.bind(this), 100));
-    this.window.on("move", () => setTimeout(this.updateTabsBounds.bind(this), 100));
+    this.window.on("maximize", () =>
+      setTimeout(() => {
+        if (!this.window.isDestroyed()) this.updateAllTabsBounds();
+      }, 100),
+    );
+    this.window.on("unmaximize", () =>
+      setTimeout(() => {
+        if (!this.window.isDestroyed()) this.updateAllTabsBounds();
+      }, 100),
+    );
+    this.window.on("move", () =>
+      setTimeout(() => {
+        if (!this.window.isDestroyed()) this.updateTabsBounds();
+      }, 100),
+    );
     this.window.on("focus", () => {
-      app.emit("windowFocus", this.window.id);
+      if (this.window.isDestroyed()) return;
+      app.emit("windowFocus", this.id);
       this.warmTabs.refreshIfStale();
     });
     this.window.on("blur", () => {

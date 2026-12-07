@@ -45,6 +45,13 @@ export class ModalViewManager {
     this.changelogView.view.setVisible(true);
 
     setTimeout(() => {
+      if (
+        this.window.isDestroyed?.() ||
+        !this.changelogViewOpen ||
+        this.changelogView.view.webContents?.isDestroyed?.()
+      ) {
+        return;
+      }
       this.changelogView.updateProps(bounds);
     }, 100);
   }

@@ -162,7 +162,7 @@ export default class ExtensionManager {
         this.extensionMap.forEach((entry) => {
           const manifest = entry.observeFiles.get(MANIFEST_FILE_NAME);
 
-          manifest.close();
+          manifest?.close();
           entry.observeFiles.set(MANIFEST_FILE_NAME, null);
         });
       }
@@ -640,44 +640,73 @@ export default class ExtensionManager {
     return Array.from(this.extensionMap.keys());
   }
 
-  private registerManifestChangeObserver(event: IpcMainEvent, callbackID: number, _args?: any) {
-    const observer = (args: any) => {
-      app.emit("handleCallbackForTab", event.sender.id, callbackID, args);
+  private registerObserverForTab(
+    event: IpcMainEvent,
+    callbackID: number,
+    subscribe: (observer: ObserverCallback) => void,
+    unsubscribe: (observer: ObserverCallback) => void,
+  ) {
+    const sender = event.sender;
+    if (sender.isDestroyed()) return;
+    const senderId = sender.id;
+    const key = `${callbackID}:${senderId}`;
+
+    // Replace any prior registration under the same key cleanly.
+    this.registeredCancelCallbackMap.get(key)?.();
+
+    let cancelled = false;
+    const observer: ObserverCallback = (args: any) => {
+      if (sender.isDestroyed()) {
+        cancel();
+        return;
+      }
+      app.emit("handleCallbackForTab", senderId, callbackID, args);
     };
     const cancel = () => {
-      this.removeManifestObserver(observer);
+      if (cancelled) return;
+      cancelled = true;
+      this.registeredCancelCallbackMap.delete(key);
+      unsubscribe(observer);
+      if (!sender.isDestroyed()) {
+        sender.removeListener("destroyed", cancel);
+      }
     };
 
-    this.addManifestObserver(observer);
-    this.registeredCancelCallbackMap.set(`${callbackID}:${event.sender.id}`, cancel);
+    subscribe(observer);
+    this.registeredCancelCallbackMap.set(key, cancel);
+    // Clean up when the tab closes without sending web-cancel-callback (e.g.
+    // tab/window close or warm-tab recycling), so observers do not leak.
+    sender.once("destroyed", cancel);
+  }
+
+  private registerManifestChangeObserver(event: IpcMainEvent, callbackID: number, _args?: any) {
+    this.registerObserverForTab(
+      event,
+      callbackID,
+      (observer) => this.addManifestObserver(observer),
+      (observer) => this.removeManifestObserver(observer),
+    );
   }
   private registerCodeChangeObserver(event: IpcMainEvent, callbackID: number, _args?: any) {
-    const observer = (args: any) => {
-      app.emit("handleCallbackForTab", event.sender.id, callbackID, args);
-    };
-    const cancel = () => {
-      this.removeCodeObserver(observer);
-    };
-
-    this.addCodeObserver(observer, ALLOW_CODE_FILES);
-    this.registeredCancelCallbackMap.set(`${callbackID}:${event.sender.id}`, cancel);
+    this.registerObserverForTab(
+      event,
+      callbackID,
+      (observer) => this.addCodeObserver(observer, ALLOW_CODE_FILES),
+      (observer) => this.removeCodeObserver(observer),
+    );
   }
   private registerUiChangeObserver(event: IpcMainEvent, callbackID: number, _args?: any) {
-    const observer = (args: any) => {
-      app.emit("handleCallbackForTab", event.sender.id, callbackID, args);
-    };
-    const cancel = () => {
-      this.removeCodeObserver(observer);
-    };
-
-    this.addCodeObserver(observer, ALLOW_UI_FILES);
-    this.registeredCancelCallbackMap.set(`${callbackID}:${event.sender.id}`, cancel);
+    this.registerObserverForTab(
+      event,
+      callbackID,
+      (observer) => this.addCodeObserver(observer, ALLOW_UI_FILES),
+      (observer) => this.removeCodeObserver(observer),
+    );
   }
   private webCancelCallback(event: IpcMainEvent, callbackID: number) {
     const key = `${callbackID}:${event.sender.id}`;
 
-    this.registeredCancelCallbackMap.get(key)();
-    this.registeredCancelCallbackMap.delete(key);
+    this.registeredCancelCallbackMap.get(key)?.();
   }
 
   private registerEvents() {
