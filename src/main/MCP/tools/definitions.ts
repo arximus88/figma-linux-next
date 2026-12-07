@@ -478,13 +478,113 @@ const BASE_TOOLS: ToolDefinition[] = [
     name: "get_versions",
     description:
       "The file's version history, newest first: version id, date, author, and the label and " +
-      "description of named versions (the rest are autosaves). Works in view-only files.",
+      "description of named versions (the rest are autosaves). Supports cursor pagination and " +
+      "since/until date bounds. Pass version ids to get_version_tree or get_version_diff to " +
+      "inspect a past state or binary-search when a change was introduced. Works in view-only " +
+      "files and Dev Mode.",
     inputSchema: {
       type: "object",
       properties: {
-        limit: { type: "number", description: "How many versions to list (default 20, max 100)." },
-        namedOnly: { type: "boolean", description: "Only versions someone named or described." },
+        limit: {
+          type: "number",
+          description: "How many versions to return (default 20, max 100).",
+        },
+        namedOnly: {
+          type: "boolean",
+          description:
+            "Only versions someone named or described (walks up to 10 pages / 500 versions).",
+        },
+        cursor: {
+          type: "string",
+          description: "nextCursor from a previous get_versions call to fetch older versions.",
+        },
+        since: {
+          type: "string",
+          description: "Only versions on or after this ISO date/time (e.g. '2026-11-01').",
+        },
+        until: {
+          type: "string",
+          description: "Only versions on or before this ISO date/time (e.g. '2026-11-10').",
+        },
       },
+    },
+  },
+  {
+    name: "get_version_tree",
+    description:
+      "Inspect a historical version's layer tree and properties (size, text, fills, strokes, " +
+      "font, layout, visibility) by decoding its `.fig` snapshot in the background — never " +
+      "switches the user's tab. Get versionId from get_versions. Pass nodeId to zoom into one " +
+      "page or frame with full details. Works in view-only files and Dev Mode.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        versionId: {
+          type: "string",
+          description: "Version ID from get_versions.",
+        },
+        nodeId: {
+          type: "string",
+          description:
+            "Optional node ID ('12:34') to inspect its subtree with full property details.",
+        },
+        pageId: {
+          type: "string",
+          description: "Optional page ID ('0:1') to download only that page from large files.",
+        },
+        depth: {
+          type: "integer",
+          minimum: 0,
+          maximum: 8,
+          description: "Max tree depth (default 2 for whole file, 4 with nodeId).",
+        },
+        includeDetails: {
+          type: "boolean",
+          description:
+            "Include size, fills, strokes, font, layout and text on every node (default true with nodeId).",
+        },
+      },
+      required: ["versionId"],
+    },
+  },
+  {
+    name: "get_version_diff",
+    description:
+      "Compare two historical versions of the file (or a past version against the latest saved " +
+      "version) and list added, removed and modified layers (name, text, size, position, fills, " +
+      "strokes, radius, font, layout, visibility). Decodes `.fig` snapshots in the background " +
+      "with caching — never touches the user's tab. To find when a change was introduced, call " +
+      "get_versions and binary-search with get_version_diff (pass nodeId to scope to one frame). " +
+      "Works in view-only files and Dev Mode.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        fromVersionId: {
+          type: "string",
+          description: "Older version ID from get_versions.",
+        },
+        toVersionId: {
+          type: "string",
+          description:
+            "Newer version ID from get_versions. Omit to compare against the latest saved version.",
+        },
+        nodeId: {
+          type: "string",
+          description:
+            "Optional node ID ('12:34') to restrict the diff to that page or frame subtree.",
+        },
+        pageId: {
+          type: "string",
+          description: "Optional page ID ('0:1') to download only that page from large files.",
+        },
+        maxChanges: {
+          type: "integer",
+          minimum: 1,
+          maximum: 500,
+          description: "Max changes to report (default 100, max 500).",
+        },
+      },
+      required: ["fromVersionId"],
     },
   },
   {
@@ -789,6 +889,8 @@ export const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
   resolve_comment: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
   delete_comment: CHANGES,
   get_versions: READ,
+  get_version_tree: READ,
+  get_version_diff: READ,
   list_libraries: READ,
   get_library_styles: READ,
   get_library_updates: READ,

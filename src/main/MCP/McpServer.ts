@@ -31,7 +31,7 @@ import {
 } from "./config";
 import { app } from "electron";
 import { storage } from "Main/Storage";
-import { ToolHandlers } from "./handlers/ToolHandlers";
+import { ToolHandlers, type VersionCacheEntry } from "./handlers/ToolHandlers";
 import type {
   AssetEntry,
   CodeConnectEntry,
@@ -96,6 +96,7 @@ export class McpServer {
   private assetStore = new Map<string, AssetEntry>();
   private uploads = new Map<string, UploadTicket>();
   private editorWaitFailures = new Map<string, number>();
+  private versionCache = new Map<string, VersionCacheEntry>();
   private log: Logger;
   private viewProvider: FigmaViewProvider | null = null;
   private handlers: ToolHandlers | null = null;
@@ -133,6 +134,7 @@ export class McpServer {
       viewProvider: provider,
       uploads: this.uploads,
       editorWaitFailures: this.editorWaitFailures,
+      versionCache: this.versionCache,
       fileKey,
       log: this.log,
       codeConnectMap: this.codeConnectMap,
@@ -710,6 +712,8 @@ export class McpServer {
     resolve_comment: { write: true, run: (h, a) => h.toolResolveComment(a) },
     delete_comment: { write: true, run: (h, a) => h.toolDeleteComment(a) },
     get_versions: { run: (h, a) => h.toolGetVersions(a) },
+    get_version_tree: { run: (h, a) => h.toolGetVersionTree(a) },
+    get_version_diff: { run: (h, a) => h.toolGetVersionDiff(a) },
     list_libraries: { run: (h) => h.toolListLibraries() },
     get_library_styles: { run: (h, a) => h.toolGetLibraryStyles(a) },
     get_library_updates: { run: (h) => h.toolGetLibraryUpdates() },

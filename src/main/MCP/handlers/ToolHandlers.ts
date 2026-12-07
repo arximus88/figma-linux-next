@@ -50,7 +50,7 @@ import {
   COMMENTS_LIST_SCRIPT,
   type CommentWrite,
 } from "../scripts/comments";
-import { VERSIONS_SCRIPT } from "../scripts/history";
+import { LATEST_VERSION_SCRIPT, VERSION_CANVAS_SCRIPT, VERSIONS_SCRIPT } from "../scripts/history";
 import { MOTION_CONTEXT_SCRIPT } from "../scripts/motion";
 import {
   CODE_CONNECT_SCRIPT,
@@ -88,6 +88,22 @@ import {
 } from "../utils/comments";
 import { fileKeysOfUrl } from "../utils/fileKey";
 import {
+  buildFigTree,
+  decodeFigKiwi,
+  diffFigTrees,
+  type FigTree,
+  formatVersionDiff,
+  formatVersionTree,
+} from "../utils/figKiwi";
+import {
+  formatVersionsList,
+  normalizeVersionCursor,
+  parseVersionDateBound,
+  VERSIONS_LIMIT_DEFAULT,
+  VERSIONS_LIMIT_MAX,
+  type VersionsScriptResult,
+} from "../utils/versions";
+import {
   classifyUpload,
   newUploadToken,
   UPLOAD_MAX_PER_CALL,
@@ -109,6 +125,14 @@ import {
   screenshotEdgeCap,
   screenshotGoesInline,
 } from "../utils/screenshotLimits";
+
+export interface VersionCacheEntry {
+  tree: FigTree;
+  expiresAt: number;
+}
+
+const VERSION_CACHE_MAX = 6;
+const VERSION_CACHE_TTL_MS = 10 * 60 * 1000;
 
 /** Shared state the tool handlers operate on, injected by McpServer. */
 export interface ToolContext {
@@ -140,6 +164,8 @@ export interface ToolContext {
   scriptTimeoutMs?: number;
   /** upload_assets tickets, shared with the HTTP route that receives the bytes. */
   uploads?: Map<string, UploadTicket>;
+  /** Decoded `.fig` snapshots for get_version_tree / get_version_diff (LRU, 10 min TTL). */
+  versionCache?: Map<string, VersionCacheEntry>;
   /** The file these handlers are bound to (fileKey argument), if any. */
   fileKey?: string;
   /** How long a tool waits for Figma's editor in a tab that is still loading. Tests shorten it. */
@@ -1590,11 +1616,183 @@ export class ToolHandlers {
 
   public async toolGetVersions(args: Record<string, unknown>) {
     const limit =
-      typeof args.limit === "number" ? Math.min(100, Math.max(1, Math.round(args.limit))) : 20;
-    const out = await this.exec(VERSIONS_SCRIPT(limit, args.namedOnly === true));
+      typeof args.limit === "number"
+        ? Math.min(VERSIONS_LIMIT_MAX, Math.max(1, Math.round(args.limit)))
+        : VERSIONS_LIMIT_DEFAULT;
+    const namedOnly = args.namedOnly === true;
+
+    let cursor: string | null = null;
+    if (args.cursor !== undefined && args.cursor !== null && args.cursor !== "") {
+      if (typeof args.cursor !== "string") {
+        return toolError("cursor must be a string returned as nextCursor by get_versions.");
+      }
+      cursor = normalizeVersionCursor(args.cursor);
+      if (!cursor) {
+        return toolError("Invalid version cursor — pass the exact nextCursor from get_versions.");
+      }
+    }
+
+    const since = parseVersionDateBound(args.since, false);
+    if (since.error) return toolError(since.error);
+    const until = parseVersionDateBound(args.until, true);
+    if (until.error) return toolError(until.error);
+    if (since.ms !== null && until.ms !== null && since.ms > until.ms) {
+      return toolError("since must be earlier than or equal to until.");
+    }
+
+    const out = (await this.exec(
+      VERSIONS_SCRIPT({
+        limit,
+        namedOnly,
+        cursor,
+        sinceMs: since.ms,
+        untilMs: until.ms,
+      }),
+    )) as VersionsScriptResult | null;
     if (!out) return toolError("The Figma tab returned nothing; it may still be loading.");
     if (out.error) return toolError(out.error);
-    return toolResult(String(out.text));
+    return toolResult(
+      formatVersionsList(out, {
+        namedOnly,
+        since: typeof args.since === "string" && args.since.trim() ? args.since.trim() : undefined,
+        until: typeof args.until === "string" && args.until.trim() ? args.until.trim() : undefined,
+      }),
+    );
+  }
+
+  private cacheKeyForVersion(fileKey: string, versionId: string, pageId: string | null): string {
+    return `${fileKey}:${versionId}:${pageId ?? "*"}`;
+  }
+
+  private readVersionCache(key: string): FigTree | null {
+    const cache = this.ctx.versionCache;
+    if (!cache) return null;
+    const entry = cache.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt < Date.now()) {
+      cache.delete(key);
+      return null;
+    }
+    // Refresh LRU order
+    cache.delete(key);
+    cache.set(key, entry);
+    return entry.tree;
+  }
+
+  private writeVersionCache(key: string, tree: FigTree): void {
+    const cache = this.ctx.versionCache;
+    if (!cache) return;
+    const now = Date.now();
+    for (const [k, v] of cache) {
+      if (v.expiresAt < now) cache.delete(k);
+    }
+    cache.delete(key);
+    cache.set(key, { tree, expiresAt: now + VERSION_CACHE_TTL_MS });
+    while (cache.size > VERSION_CACHE_MAX) {
+      const oldest = cache.keys().next();
+      if (oldest.done) break;
+      cache.delete(oldest.value);
+    }
+  }
+
+  private async loadVersionTree(
+    versionId: string,
+    pageId: string | null,
+  ): Promise<{ tree: FigTree; fileKey: string } | { error: string }> {
+    const knownKey =
+      this.ctx.fileKey ?? fileKeysOfUrl(this.ctx.viewProvider.getActiveTabUrl() ?? "")[0];
+    if (knownKey) {
+      const hit = this.readVersionCache(this.cacheKeyForVersion(knownKey, versionId, pageId));
+      if (hit) return { tree: hit, fileKey: knownKey };
+    }
+
+    const out = await this.exec(VERSION_CANVAS_SCRIPT(versionId, pageId), 60_000);
+    if (!out)
+      return { error: "The Figma tab returned nothing while loading the version snapshot." };
+    if (out.error) return { error: String(out.error) };
+    if (typeof out.base64 !== "string" || !out.fileKey) {
+      return { error: `Unexpected empty snapshot for version ${versionId}.` };
+    }
+
+    try {
+      const bytes = Buffer.from(out.base64, "base64");
+      const decoded = decodeFigKiwi(bytes);
+      const tree = buildFigTree(decoded.nodeChanges);
+      this.writeVersionCache(this.cacheKeyForVersion(String(out.fileKey), versionId, pageId), tree);
+      return { tree, fileKey: String(out.fileKey) };
+    } catch (err: any) {
+      return {
+        error: `Failed to decode version ${versionId} snapshot: ${err?.message ?? String(err)}`,
+      };
+    }
+  }
+
+  public async toolGetVersionTree(args: Record<string, unknown>) {
+    const versionId =
+      typeof args.versionId === "string" || typeof args.versionId === "number"
+        ? String(args.versionId).trim()
+        : "";
+    if (!versionId) return toolError("versionId is required (get one from get_versions).");
+
+    const nodeId = normalizeNodeId(args.nodeId);
+    const pageId = normalizeNodeId(args.pageId);
+    const targetId = nodeId ?? pageId;
+    const depth =
+      typeof args.depth === "number" ? Math.min(8, Math.max(0, Math.round(args.depth))) : undefined;
+    const includeDetails =
+      typeof args.includeDetails === "boolean" ? args.includeDetails : undefined;
+
+    const loaded = await this.loadVersionTree(versionId, pageId);
+    if ("error" in loaded) return toolError(loaded.error);
+
+    const text = formatVersionTree(loaded.tree, { nodeId: targetId, depth, includeDetails });
+    return toolResult(`Version ${versionId}${targetId ? ` · #${targetId}` : ""}:\n${text}`);
+  }
+
+  public async toolGetVersionDiff(args: Record<string, unknown>) {
+    const fromVersionId =
+      typeof args.fromVersionId === "string" || typeof args.fromVersionId === "number"
+        ? String(args.fromVersionId).trim()
+        : "";
+    if (!fromVersionId) {
+      return toolError("fromVersionId is required (get version ids from get_versions).");
+    }
+
+    let toVersionId =
+      typeof args.toVersionId === "string" || typeof args.toVersionId === "number"
+        ? String(args.toVersionId).trim()
+        : "";
+    let toLabel = toVersionId;
+
+    if (!toVersionId) {
+      const latest = await this.exec(LATEST_VERSION_SCRIPT);
+      if (!latest) return toolError("The Figma tab returned nothing; it may still be loading.");
+      if (latest.error) return toolError(String(latest.error));
+      toVersionId = String(latest.id);
+      toLabel = `${toVersionId} (latest)`;
+    }
+
+    if (fromVersionId === toVersionId) {
+      return toolResult(`Both versions are ${fromVersionId} — no differences.`);
+    }
+
+    const nodeId = normalizeNodeId(args.nodeId);
+    const pageId = normalizeNodeId(args.pageId);
+    // When pageId extracts a single page, other canvases arrive empty in the
+    // snapshot — scope to pageId when no narrower nodeId was requested.
+    const scopeId = nodeId ?? pageId;
+    const maxChanges =
+      typeof args.maxChanges === "number"
+        ? Math.min(500, Math.max(1, Math.round(args.maxChanges)))
+        : 100;
+
+    const fromLoaded = await this.loadVersionTree(fromVersionId, pageId);
+    if ("error" in fromLoaded) return toolError(fromLoaded.error);
+    const toLoaded = await this.loadVersionTree(toVersionId, pageId);
+    if ("error" in toLoaded) return toolError(toLoaded.error);
+
+    const diff = diffFigTrees(fromLoaded.tree, toLoaded.tree, { nodeId: scopeId, maxChanges });
+    return toolResult(formatVersionDiff(fromVersionId, toLabel, diff, scopeId));
   }
 
   // ── Tool: download_assets (read) ─────────────────────────────────────────
