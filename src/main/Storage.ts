@@ -77,7 +77,23 @@ export class Storage {
   };
 
   private writeAsync = async (settings: Types.SettingsInterface): Promise<void> => {
-    await fs.promises.writeFile(this.filePath, JSON.stringify(settings, null, 2));
+    let targetPath = this.filePath;
+    try {
+      const st = await fs.promises.lstat(this.filePath);
+      if (st.isSymbolicLink()) {
+        targetPath = await fs.promises.realpath(this.filePath);
+      }
+    } catch {
+      // File does not exist yet — write directly to this.filePath.
+    }
+    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+    await fs.promises.writeFile(tmpPath, JSON.stringify(settings, null, 2));
+    try {
+      await fs.promises.rename(tmpPath, targetPath);
+    } catch (err) {
+      await fs.promises.unlink(tmpPath).catch(() => {});
+      throw err;
+    }
   };
 
   public save(): Promise<void> {
@@ -110,6 +126,18 @@ export class Storage {
 
   public getSettings() {
     return this.settings;
+  }
+
+  /**
+   * Settings safe to send to renderers (Panel, Settings, Figma tab preloads).
+   * Strips the MCP bearer token — only the dedicated MCP IPC exposes it to Settings.
+   */
+  public getPublicSettings(): Types.SettingsInterface {
+    if (!this.settings) return this.settings;
+    return {
+      ...this.settings,
+      mcp: this.settings.mcp ? { ...this.settings.mcp, authToken: "" } : this.settings.mcp,
+    };
   }
 }
 

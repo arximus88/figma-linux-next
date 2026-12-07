@@ -29,6 +29,8 @@ export function initIpc() {
   window.figmaApi.on("closeAllTabs", () => {
     tabs.set([]);
     tabGroups.clear();
+    communityTabVisible.set(false);
+    currentTab.set("mainTab");
   });
   window.figmaApi.on("didTabAdd", (data: any) => {
     tabs.addTab({

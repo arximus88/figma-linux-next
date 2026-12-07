@@ -148,3 +148,23 @@ test("a signed-out start keeps saved tabs unloaded until sign-in, then loads the
     await closeApp(handle);
   }
 });
+
+test("signing out closes file tabs and navigates MainTab to /login without destroying it", async () => {
+  const handle = await launchApp();
+  try {
+    await expectShown(handle, "figma.com/files/recent");
+    await openTab(handle.app, urls[0]);
+    const panel = await findPanelPage(handle.app);
+    await expect.poll(async () => (await stripTabs(panel)).length).toBe(1);
+
+    await handle.setSignedOut(true);
+    await handle.app.evaluate(({ app }) => {
+      app.emit("signOut");
+    });
+
+    await expect.poll(async () => (await stripTabs(panel)).length).toBe(0);
+    await expectShown(handle, "figma.com/login");
+  } finally {
+    await closeApp(handle);
+  }
+});

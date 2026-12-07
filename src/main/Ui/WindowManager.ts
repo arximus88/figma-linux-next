@@ -414,11 +414,6 @@ export default class WindowManager {
     ipcRegistry.on("openFile", this.openFile.bind(this), "WindowManager");
     ipcRegistry.on("openCommunity", this.openCommunity.bind(this), "WindowManager");
     ipcRegistry.on(
-      "updateVisibleNewProjectBtn",
-      this.updateVisibleNewProjectBtn.bind(this),
-      "WindowManager",
-    );
-    ipcRegistry.on(
       "updateFullscreenMenuState",
       this.updateFullscreenMenuState.bind(this),
       "WindowManager",
@@ -547,13 +542,18 @@ export default class WindowManager {
     if (!window) return;
     const tabInfo = window.getTabInfo(tabId);
 
-    if (tabInfo && tabInfo.title !== NEW_FILE_TAB_TITLE) {
+    if (tabInfo?.title && tabInfo.url && tabInfo.title !== NEW_FILE_TAB_TITLE) {
       this.closedTabs.delete(tabInfo.title);
       this.closedTabs.set(tabInfo.title, {
         title: tabInfo.title,
         url: tabInfo.url,
         groupId: tabInfo.groupId,
       });
+      while (this.closedTabs.size > 50) {
+        const oldest = this.closedTabs.keys().next().value;
+        if (oldest === undefined) break;
+        this.closedTabs.delete(oldest);
+      }
     }
 
     storage.settings.app.recentlyClosedTabs = this.closedTabsForMenu;
@@ -996,10 +996,6 @@ export default class WindowManager {
   private openCommunity(event: IpcMainEvent, args: WebApi.OpenCommunity) {
     const window = this.getWindowByWebContentsId(event.sender.id);
     window?.openCommunity(args);
-  }
-  private updateVisibleNewProjectBtn(event: IpcMainEvent, visible: boolean) {
-    const window = this.getWindowByWebContentsId(event.sender.id);
-    window?.updateVisibleNewProjectBtn(event, visible);
   }
 
   private handleFrontReady(event: IpcMainEvent) {

@@ -1,3 +1,6 @@
+import { isFigmaHost } from "Utils/Common";
 import init from "./webBinding";
 
-init(false);
+if (isFigmaHost(location.hostname)) {
+  init(false);
+}

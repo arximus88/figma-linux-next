@@ -75,6 +75,10 @@ export class WarmTabManager {
       this.discardWarmTab();
       this.warmTab = null;
       this.warmTabBootstrapped = false;
+      if (this.warmTabTimer) {
+        clearTimeout(this.warmTabTimer);
+        this.warmTabTimer = null;
+      }
       this.warmTabScheduled = false;
     }
 

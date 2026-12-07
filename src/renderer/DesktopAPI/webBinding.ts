@@ -37,7 +37,7 @@ const onWebMessage = (event: MessageEvent) => {
     return;
   }
   if (msg.cancelCallbackID != null) {
-    mainProcessCancelCallbacks.get(msg.cancelCallbackID)();
+    mainProcessCancelCallbacks.get(msg.cancelCallbackID)?.();
     mainProcessCancelCallbacks.delete(msg.cancelCallbackID);
     return;
   }
@@ -167,39 +167,39 @@ const initWebBindings = (): void => {
     }
   });
   E.ipcRenderer.on("newFile", () => {
-    webPort.postMessage({ name: "newFile", args: {} });
+    webPort?.postMessage({ name: "newFile", args: {} });
   });
   E.ipcRenderer.on("handleAction", (_: IpcRendererEvent, action: string, source: string) => {
-    webPort.postMessage({ name: "handleAction", args: { action, source } });
+    webPort?.postMessage({ name: "handleAction", args: { action, source } });
   });
   E.ipcRenderer.on(
     "handleUrl",
     (_: IpcRendererEvent, path: string, params?: string, hash?: string) => {
-      webPort.postMessage({ name: "handleUrl", args: { path, params, hash } });
+      webPort?.postMessage({ name: "handleUrl", args: { path, params, hash } });
     },
   );
   // Applies a link's query (`?node-id=…`) to the view the page already shows.
   E.ipcRenderer.on("handleUrlParams", (_: IpcRendererEvent, params: string, hash?: string) => {
-    webPort.postMessage({ name: "handleUrlParams", args: { params, hash } });
+    webPort?.postMessage({ name: "handleUrlParams", args: { params, hash } });
   });
   E.ipcRenderer.on("handleSetFullScreen", (_event: IpcRendererEvent, fullscreen: boolean) => {
-    webPort.postMessage({ name: "handleSetFullScreen", args: { fullscreen } });
+    webPort?.postMessage({ name: "handleSetFullScreen", args: { fullscreen } });
   });
   E.ipcRenderer.on("showFlashMessage", (_event: IpcRendererEvent, flashErrorMessage: string) => {
-    webPort.postMessage({
+    webPort?.postMessage({
       name: "showFlashMessage",
       args: { flashErrorMessage },
     });
   });
   E.ipcRenderer.on("handlePageCommand", (_: IpcRendererEvent, command: string) => {
-    webPort.postMessage({
+    webPort?.postMessage({
       name: "handlePageCommand",
       args: { pageCommand: command, source: "os-menu" },
     });
   });
 
   E.ipcRenderer.on("handlePluginMenuAction", (_event: IpcRendererEvent, pluginMenuAction: any) => {
-    webPort.postMessage({ name: "handlePluginMenuAction", args: { pluginMenuAction } });
+    webPort?.postMessage({ name: "handlePluginMenuAction", args: { pluginMenuAction } });
   });
 };
 

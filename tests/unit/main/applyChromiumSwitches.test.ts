@@ -226,3 +226,28 @@ describe("shouldRelaunchUnderX11", () => {
     ).toBe(false);
   });
 });
+
+describe("applyChromiumSwitches — merging enable/disable-features", () => {
+  test("merges user enable-features with defaults instead of overwriting them", () => {
+    process.env.WAYLAND_DISPLAY = "wayland-0";
+    applyChromiumSwitches({
+      commandSwitches: [
+        { switch: "enable-features", value: "CustomFeatureA, WaylandWindowDecorations" },
+        { switch: "disable-features", value: "FeatureX" },
+        { switch: "disable-features", value: "FeatureY,FeatureX" },
+      ],
+    });
+
+    const enableCalls = recorded.filter((s) => s.name === "enable-features");
+    expect(enableCalls).toHaveLength(1);
+    const list = enableCalls[0].value!.split(",");
+    expect(list).toContain("VaapiVideoDecoder");
+    expect(list).toContain("WaylandWindowDecorations");
+    expect(list).toContain("CustomFeatureA");
+    expect(list.filter((f) => f === "WaylandWindowDecorations")).toHaveLength(1);
+
+    const disableCalls = recorded.filter((s) => s.name === "disable-features");
+    expect(disableCalls).toHaveLength(1);
+    expect(disableCalls[0].value).toBe("FeatureX,FeatureY");
+  });
+});

@@ -268,6 +268,7 @@ export default class TabManager {
     this.communityTab = new CommunityTab(this.windowId);
   }
   public closeCommunityTab() {
+    this.hasOpenedCommunityTab = false;
     if (!this.communityTab) return;
     if (this.communityTab.view.webContents && !this.communityTab.view.webContents.isDestroyed()) {
       this.communityTab.view.webContents.destroy();
@@ -283,7 +284,11 @@ export default class TabManager {
     }
   }
 
-  public closeAll() {
+  /**
+   * Close all file tabs while leaving MainTab alive (used by Sign Out and
+   * Close All Tabs so the window can navigate MainTab to /login or Recents).
+   */
+  public closeFileTabs() {
     for (const tab of this.tabs.values()) {
       if (tab instanceof Tab && !tab.view.webContents.isDestroyed()) {
         tab.view.webContents.destroy();
@@ -291,6 +296,11 @@ export default class TabManager {
     }
     this.tabs.clear();
     this.webContentsIndex.clear();
+    this.hasOpenedNewFileTab = false;
+  }
+
+  public closeAll() {
+    this.closeFileTabs();
 
     // mainTab and communityTab live outside the map. Leaving them behind was
     // invisible while every window close ended the process; with the tray
@@ -499,6 +509,7 @@ export default class TabManager {
     this.lastFocusedTab = this.mainTab.id;
   }
   public focusCommunityTab() {
+    if (!this.communityTab) return;
     this.lastFocusedTab = this.communityTab.id;
   }
   public setBoundsForActiveTab(bounds: Rectangle) {
@@ -512,7 +523,7 @@ export default class TabManager {
   public setBoundsForAllTab(bounds: Rectangle) {
     this.mainTab.setBounds(bounds);
 
-    if (this.hasOpenedCommunityTab) {
+    if (this.hasOpenedCommunityTab && this.communityTab) {
       this.communityTab.setBounds(bounds);
     }
 

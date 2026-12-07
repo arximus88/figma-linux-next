@@ -8,10 +8,31 @@
  * - Type-safe handler signatures
  */
 import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from "electron";
+import { isDev, isFigmaWebUrl, parseURL } from "Utils/Common";
 import { logger } from "../Logger";
 
 type IpcOnHandler = (event: IpcMainEvent, ...args: any[]) => void;
 type IpcHandleHandler = (event: IpcMainInvokeEvent, ...args: any[]) => Promise<any> | any;
+
+/**
+ * Verify that an IPC message came from either a figma.com page or the app's
+ * own local UI (file:// in production, localhost/127.0.0.1 in dev). External
+ * origins that somehow land in a tab (e.g. SSO redirects) must never reach
+ * privileged main-process IPC handlers.
+ */
+export function isTrustedIpcSender(event: IpcMainEvent | IpcMainInvokeEvent | undefined): boolean {
+  const url = event?.senderFrame?.url || event?.sender?.getURL?.();
+  if (!url) return true;
+  if (isFigmaWebUrl(url)) return true;
+  if (url.startsWith("file://")) return true;
+  if (isDev) {
+    const parsed = parseURL(url);
+    if (parsed && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")) {
+      return true;
+    }
+  }
+  return false;
+}
 
 interface RegisteredChannel {
   channel: string;
@@ -29,7 +50,14 @@ class IpcRegistry {
   on(channel: string, handler: IpcOnHandler, source: string) {
     this.assertNotSealed(channel);
     this.assertNotDuplicate(channel);
-    ipcMain.on(channel, handler);
+    ipcMain.on(channel, (event, ...args) => {
+      if (!isTrustedIpcSender(event)) {
+        const senderUrl = event?.senderFrame?.url || event?.sender?.getURL?.() || "<unknown>";
+        logger.warn(`[IpcRegistry] blocked untrusted IPC "${channel}" from ${senderUrl}`);
+        return;
+      }
+      handler(event as IpcMainEvent, ...args);
+    });
     this.registered.push({ channel, type: "on", source });
   }
 
@@ -39,7 +67,14 @@ class IpcRegistry {
   handle(channel: string, handler: IpcHandleHandler, source: string) {
     this.assertNotSealed(channel);
     this.assertNotDuplicate(channel);
-    ipcMain.handle(channel, handler);
+    ipcMain.handle(channel, (event, ...args) => {
+      if (!isTrustedIpcSender(event)) {
+        const senderUrl = event?.senderFrame?.url || event?.sender?.getURL?.() || "<unknown>";
+        logger.warn(`[IpcRegistry] blocked untrusted IPC handle "${channel}" from ${senderUrl}`);
+        throw new Error(`Untrusted IPC sender for "${channel}"`);
+      }
+      return handler(event, ...args);
+    });
     this.registered.push({ channel, type: "handle", source });
   }
 

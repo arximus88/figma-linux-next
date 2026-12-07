@@ -20,6 +20,7 @@ import { WindowGeometry } from "./WindowGeometry";
 import { logger } from "../Logger";
 
 import {
+  CHROME_GPU,
   HOMEPAGE,
   TOPPANELHEIGHT,
   NEW_PROJECT_TAB_URL,
@@ -807,10 +808,19 @@ export default class Window {
       }
     }
 
-    this.tabManager.closeAll();
+    // Keep MainTab alive — logout calls loadLoginPageAllWindows() right after
+    // this, and Close All Tabs should return focus to MainTab rather than
+    // destroying it. Window teardown uses tabManager.closeAll().
+    this.tabManager.closeFileTabs();
     this.tabGroups.clear();
 
     this.window.webContents.send("closeAllTabs");
+
+    if (this.tabManager.hasOpenedCommunityTab || this.tabManager.communityTab) {
+      this.closeCommunityTab();
+    } else {
+      this.setFocusToMainTab();
+    }
   }
   public loadLoginPageAllWindows() {
     this.tabManager.loadLoginPage();
@@ -1137,7 +1147,13 @@ export default class Window {
       logger.warn(`addTab: invalid URL "${url}", skipping`);
       return null;
     }
-    const tab = this.tabManager.addTab(withFuid(parsedUrl.toString(), this._userId), title);
+    const isChromeGpu = parsedUrl.protocol === "chrome:" && parsedUrl.hostname === "gpu";
+    if (!isFigmaWebUrl(parsedUrl.toString()) && !isChromeGpu) {
+      logger.warn(`addTab: blocked non-Figma URL "${url}"`);
+      return null;
+    }
+    const targetUrl = isChromeGpu ? CHROME_GPU : withFuid(parsedUrl.toString(), this._userId);
+    const tab = this.tabManager.addTab(targetUrl, title);
     if (groupId) {
       if (!this.tabGroups.has(groupId) && this.recentlyPrunedGroups.has(groupId)) {
         const group = this.recentlyPrunedGroups.get(groupId)!;
@@ -1345,17 +1361,15 @@ export default class Window {
   public windowMinimize(_: IpcMainEvent) {
     this.window.minimize();
   }
-  public windowMaximize(event: IpcMainEvent) {
+  public windowMaximize(_event: IpcMainEvent) {
     if (!this.window || this.window.isDestroyed()) {
       return;
     }
 
     if (this.window.isMaximized()) {
       this.window.restore();
-      event.reply("windowDidRestored");
     } else {
       this.window.maximize();
-      event.reply("windowDidMaximized");
     }
   }
   private webContentDidFinishLoad() {
@@ -1536,13 +1550,15 @@ export default class Window {
     app.emit("needUpdateMenu", this.id, null, { "close-tab": false });
   }
   public setFocusToCommunityTab() {
-    const bounds = this.calcBoundsForTabView();
     const communityTab = this.tabManager.communityTab;
+    if (!communityTab) return;
+
+    const bounds = this.calcBoundsForTabView();
 
     this.swapTo(communityTab);
     this.tabManager.focusCommunityTab();
     this.closeNewFileTab();
-    this.tabManager.communityTab.setBounds(bounds);
+    communityTab.setBounds(bounds);
     this.window.webContents.send("focusTab", "communityTab");
 
     app.emit("needUpdateMenu", this.id, null, { "close-tab": true });
@@ -1692,7 +1708,9 @@ export default class Window {
     }
   }
   public closeCommunityTab() {
-    this.window.contentView.removeChildView(this.tabManager.communityTab.view);
+    if (this.tabManager.communityTab) {
+      this.window.contentView.removeChildView(this.tabManager.communityTab.view);
+    }
     this.tabManager.closeCommunityTab();
     this.setFocusToMainTab();
 
@@ -1700,7 +1718,8 @@ export default class Window {
     this.window.webContents.send("communityTabWasClose");
   }
   public openCommunity(args: WebApi.OpenCommunity) {
-    const alreadyOpen = this.tabManager.hasOpenedCommunityTab;
+    const alreadyOpen =
+      this.tabManager.hasOpenedCommunityTab && Boolean(this.tabManager.communityTab);
     const bounds = this.calcBoundsForTabView();
     const url = withFuid(`${HOMEPAGE}${args.path}`, args.userId);
 
@@ -1717,9 +1736,6 @@ export default class Window {
     this.tabManager.hasOpenedCommunityTab = true;
 
     this.setFocusToCommunityTab();
-  }
-  public updateVisibleNewProjectBtn(_: IpcMainEvent, visible: boolean) {
-    this.window.webContents.send("updateVisibleNewProjectBtn", visible);
   }
   public handleCallbackForTab(webContentsId: number, cbId: number, args: unknown) {
     this.tabManager.handleCallbackForTab(webContentsId, cbId, args);
@@ -1774,7 +1790,7 @@ export default class Window {
   }
 
   public pushSettingsToPanel() {
-    this.window.webContents.send("loadSettings", storage.settings);
+    this.window.webContents.send("loadSettings", storage.getPublicSettings());
   }
 
   public handleFrontReady() {

@@ -1,4 +1,4 @@
-import { app, net, type Event, protocol } from "electron";
+import { app, type Event, protocol } from "electron";
 
 import * as Const from "Const";
 import { isAppAuthLink, isValidProjectLink } from "Utils/Common";
@@ -227,7 +227,7 @@ export default class App {
 
       this.windowManager.openUrl(req.url);
 
-      return net.fetch(req.url, { method: req.method });
+      return new Response(null, { status: 204 });
     });
   };
 
@@ -369,6 +369,7 @@ export default class App {
       if (enabled) void this.figmaAgent.start();
       else void this.figmaAgent.stop();
     });
+    app.on("fontDirsChanged", () => this.fontManager.invalidateCache());
   };
 
   /**

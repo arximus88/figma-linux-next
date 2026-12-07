@@ -50,12 +50,25 @@ export function planUrlHandler(env: HandlerEnv): HandlerPlan | null {
   return { filename: LOCAL_DESKTOP, exec: env.execPath };
 }
 
+/**
+ * Escape an executable path for a double-quoted Desktop Entry `Exec` argument.
+ * Strips newlines (prevents desktop-entry field injection), escapes `"`, `` ` ``,
+ * `$`, and `\` per the XDG Desktop Entry spec, and doubles `%` field codes.
+ */
+export function escapeDesktopExecPath(exec: string): string {
+  const singleLine = exec.replace(/[\r\n]/g, "");
+  return singleLine
+    .replace(/\\/g, "\\\\")
+    .replace(/(["`$])/g, "\\$1")
+    .replace(/%/g, "%%");
+}
+
 export function buildDesktopEntry(exec: string): string {
   return `${[
     "[Desktop Entry]",
     "Name=Figma Linux Next",
     "Comment=Unofficial Figma desktop app for Linux",
-    `Exec=${exec} %U`,
+    `Exec="${escapeDesktopExecPath(exec)}" %U`,
     "Terminal=false",
     "Type=Application",
     "Icon=figma-linux-next",

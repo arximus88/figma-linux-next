@@ -39,12 +39,12 @@ export default class ExtensionManager {
     const entry = this.extensionMap.get(id);
 
     if (entry) {
-      try {
-        for (const file of entry.observeFiles) {
-          file[1].close();
+      for (const file of entry.observeFiles) {
+        try {
+          file[1]?.close();
+        } catch (e) {
+          logger.error(e);
         }
-      } catch (e) {
-        logger.error(e);
       }
     }
 
@@ -90,30 +90,31 @@ export default class ExtensionManager {
   public addCodeObserver(callback: ObserverCallback, reg: RegExp): void {
     this.codeObservers.push(callback);
 
-    if (this.codeObservers.length <= 2) {
-      this.extensionMap.forEach((entry, id) => {
-        if (entry.observeFiles.size > 0) {
-          for (const file of entry.observeFiles) {
-            if (file[0] === MANIFEST_FILE_NAME) {
-              continue;
-            }
-            if (!reg.test(file[0])) {
-              continue;
-            }
-
-            const filepath = resolve(entry.path, file[0]);
-            const watcher = Chokidar.watch(filepath, undefined);
-
-            watcher.on("all", () => this.codeWatcher(id));
-            watcher.on("error", (error: any) =>
-              logger.error(`chokidar error for ${filepath}: ${error.name}: ${error.message}`),
-            );
-
-            entry.observeFiles.set(file[0], watcher);
+    this.extensionMap.forEach((entry, id) => {
+      if (entry.observeFiles.size > 0) {
+        for (const file of entry.observeFiles) {
+          if (file[0] === MANIFEST_FILE_NAME) {
+            continue;
           }
+          if (!reg.test(file[0])) {
+            continue;
+          }
+          if (file[1]) {
+            continue;
+          }
+
+          const filepath = resolve(entry.path, file[0]);
+          const watcher = Chokidar.watch(filepath, undefined);
+
+          watcher.on("all", () => this.codeWatcher(id));
+          watcher.on("error", (error: any) =>
+            logger.error(`chokidar error for ${filepath}: ${error.name}: ${error.message}`),
+          );
+
+          entry.observeFiles.set(file[0], watcher);
         }
-      });
-    }
+      }
+    });
   }
   public removeCodeObserver(callback: ObserverCallback): void {
     const index = this.codeObservers.indexOf(callback);
