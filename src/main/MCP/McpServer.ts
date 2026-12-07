@@ -50,6 +50,7 @@ import {
   cors,
   isAllowedOrigin,
   isValidHost,
+  PayloadTooLargeError,
   replyError,
 } from "./utils/http";
 import { UPLOAD_MAX_BYTES, type UploadTicket } from "./utils/uploads";
@@ -481,8 +482,12 @@ export class McpServer {
     try {
       const raw = await collectBody(req);
       body = JSON.parse(raw);
-    } catch {
-      replyError(res, 400, -32700, "Parse error", null);
+    } catch (err) {
+      if (err instanceof PayloadTooLargeError) {
+        replyError(res, 413, -32000, "Payload too large", null);
+      } else {
+        replyError(res, 400, -32700, "Parse error", null);
+      }
       return;
     }
 
@@ -609,8 +614,12 @@ export class McpServer {
     try {
       const raw = await collectBody(req);
       body = JSON.parse(raw);
-    } catch {
-      replyError(res, 400, -32700, "Parse error", null);
+    } catch (err) {
+      if (err instanceof PayloadTooLargeError) {
+        replyError(res, 413, -32000, "Payload too large", null);
+      } else {
+        replyError(res, 400, -32700, "Parse error", null);
+      }
       return;
     }
 

@@ -171,6 +171,96 @@ describe("get_versions", () => {
     expect(raw.nextPage).toBeNull();
   });
 
+  it("resumes mid-page via fln_after without dropping remaining versions on that page", async () => {
+    const bigPage1 = {
+      meta: {
+        versions: [
+          {
+            id: "5",
+            created_at: "2026-11-05T10:00:00Z",
+            label: "v5",
+            description: null as string | null,
+            user: { handle: "A" },
+          },
+          {
+            id: "4",
+            created_at: "2026-11-04T10:00:00Z",
+            label: "v4",
+            description: null,
+            user: { handle: "A" },
+          },
+          {
+            id: "3",
+            created_at: "2026-11-03T10:00:00Z",
+            label: "v3",
+            description: null,
+            user: { handle: "A" },
+          },
+          {
+            id: "2",
+            created_at: "2026-11-02T10:00:00Z",
+            label: "v2",
+            description: null,
+            user: { handle: "A" },
+          },
+        ],
+      },
+      pagination: {
+        next_page: "https://www.figma.com/api/versions/FILEKEY?page_size=50&after=p2",
+      },
+    };
+    const bigPage2 = {
+      meta: {
+        versions: [
+          {
+            id: "1",
+            created_at: "2026-11-01T10:00:00Z",
+            label: "v1",
+            description: null as string | null,
+            user: { handle: "A" },
+          },
+        ],
+      },
+      pagination: {},
+    };
+    const { run } = page({
+      "/api/versions/FILEKEY?page_size=50": bigPage1,
+      "/api/versions/FILEKEY?page_size=50&after=p2": bigPage2,
+    });
+
+    const first = await run(
+      VERSIONS_SCRIPT({ limit: 2, namedOnly: true, cursor: null, sinceMs: null, untilMs: null }),
+    );
+    expect(first.versions.map((v: any) => v.id)).toEqual(["5", "4"]);
+    expect(first.nextPage).toBe("/api/versions/FILEKEY?page_size=50&fln_after=4");
+
+    const second = await run(
+      VERSIONS_SCRIPT({
+        limit: 2,
+        namedOnly: true,
+        cursor: normalizeVersionCursor(first.nextPage, "FILEKEY"),
+        sinceMs: null,
+        untilMs: null,
+      }),
+    );
+    expect(second.versions.map((v: any) => v.id)).toEqual(["3", "2"]);
+    expect(second.nextPage).toBe(
+      "https://www.figma.com/api/versions/FILEKEY?page_size=50&after=p2",
+    );
+
+    const third = await run(
+      VERSIONS_SCRIPT({
+        limit: 2,
+        namedOnly: true,
+        cursor: normalizeVersionCursor(second.nextPage, "FILEKEY"),
+        sinceMs: null,
+        untilMs: null,
+      }),
+    );
+    expect(third.versions.map((v: any) => v.id)).toEqual(["1"]);
+    expect(third.nextPage).toBeNull();
+  });
+
   it("finds the file key in the URL when the page has no editing_file or window.figma", async () => {
     const { run, asked } = page(
       { "/api/versions/FILEKEY?page_size=1": PAGE1 },
@@ -195,12 +285,15 @@ describe("normalizeVersionCursor & parseVersionDateBound", () => {
     expect(normalizeVersionCursor("/api/versions/OTHER?page=2", "ABC123")).toBeNull();
   });
 
-  it("parses date-only bounds to start/end of UTC day and rejects garbage", () => {
+  it("parses date-only bounds to start/end of UTC day, treats zoneless datetimes as UTC, and rejects garbage", () => {
     expect(parseVersionDateBound("2026-11-05", false).ms).toBe(
       Date.parse("2026-11-05T00:00:00.000Z"),
     );
     expect(parseVersionDateBound("2026-11-05", true).ms).toBe(
       Date.parse("2026-11-05T23:59:59.999Z"),
+    );
+    expect(parseVersionDateBound("2026-11-05T12:30:00", false).ms).toBe(
+      Date.parse("2026-11-05T12:30:00Z"),
     );
     expect(parseVersionDateBound("not-a-date").error).toContain("Invalid date");
   });

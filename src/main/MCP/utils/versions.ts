@@ -66,9 +66,15 @@ export function parseVersionDateBound(
     return { ms: null, error: "Date filter must be an ISO date string (e.g. '2026-11-01')." };
   }
   const s = raw.trim();
-  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(s)
-    ? `${s}${endOfDay ? "T23:59:59.999Z" : "T00:00:00.000Z"}`
-    : s;
+  let normalized: string;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    normalized = `${s}${endOfDay ? "T23:59:59.999Z" : "T00:00:00.000Z"}`;
+  } else if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s)) {
+    // Datetime without timezone suffix — treat as UTC consistently with date-only strings.
+    normalized = `${s.replace(" ", "T")}Z`;
+  } else {
+    normalized = s;
+  }
   const ms = Date.parse(normalized);
   if (!Number.isFinite(ms)) {
     return { ms: null, error: `Invalid date "${raw}" — use ISO format like '2026-11-01'.` };

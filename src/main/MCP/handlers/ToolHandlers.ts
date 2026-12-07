@@ -128,10 +128,12 @@ import {
 
 export interface VersionCacheEntry {
   tree: FigTree;
+  rawBytes: number;
   expiresAt: number;
 }
 
 const VERSION_CACHE_MAX = 6;
+const VERSION_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 const VERSION_CACHE_TTL_MS = 10 * 60 * 1000;
 
 /** Shared state the tool handlers operate on, injected by McpServer. */
@@ -1660,8 +1662,34 @@ export class ToolHandlers {
     );
   }
 
+  private versionSweepTimer: ReturnType<typeof setTimeout> | null = null;
+
   private cacheKeyForVersion(fileKey: string, versionId: string, pageId: string | null): string {
     return `${fileKey}:${versionId}:${pageId ?? "*"}`;
+  }
+
+  private scheduleVersionCacheSweep(): void {
+    const cache = this.ctx.versionCache;
+    if (this.versionSweepTimer) {
+      clearTimeout(this.versionSweepTimer);
+      this.versionSweepTimer = null;
+    }
+    if (!cache || cache.size === 0) return;
+
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const entry of cache.values()) {
+      if (entry.expiresAt < earliest) earliest = entry.expiresAt;
+    }
+    const delay = Math.max(1000, earliest - Date.now() + 100);
+    this.versionSweepTimer = setTimeout(() => {
+      this.versionSweepTimer = null;
+      const now = Date.now();
+      for (const [k, v] of cache) {
+        if (v.expiresAt <= now) cache.delete(k);
+      }
+      this.scheduleVersionCacheSweep();
+    }, delay);
+    this.versionSweepTimer.unref?.();
   }
 
   private readVersionCache(key: string): FigTree | null {
@@ -1671,6 +1699,7 @@ export class ToolHandlers {
     if (!entry) return null;
     if (entry.expiresAt < Date.now()) {
       cache.delete(key);
+      this.scheduleVersionCacheSweep();
       return null;
     }
     // Refresh LRU order
@@ -1679,7 +1708,7 @@ export class ToolHandlers {
     return entry.tree;
   }
 
-  private writeVersionCache(key: string, tree: FigTree): void {
+  private writeVersionCache(key: string, tree: FigTree, rawBytes: number): void {
     const cache = this.ctx.versionCache;
     if (!cache) return;
     const now = Date.now();
@@ -1687,12 +1716,21 @@ export class ToolHandlers {
       if (v.expiresAt < now) cache.delete(k);
     }
     cache.delete(key);
-    cache.set(key, { tree, expiresAt: now + VERSION_CACHE_TTL_MS });
-    while (cache.size > VERSION_CACHE_MAX) {
-      const oldest = cache.keys().next();
+    cache.set(key, { tree, rawBytes, expiresAt: now + VERSION_CACHE_TTL_MS });
+
+    let totalBytes = 0;
+    for (const entry of cache.values()) totalBytes += entry.rawBytes;
+
+    while (
+      cache.size > VERSION_CACHE_MAX ||
+      (cache.size > 1 && totalBytes > VERSION_CACHE_MAX_BYTES)
+    ) {
+      const oldest = cache.entries().next();
       if (oldest.done) break;
-      cache.delete(oldest.value);
+      cache.delete(oldest.value[0]);
+      totalBytes -= oldest.value[1].rawBytes;
     }
+    this.scheduleVersionCacheSweep();
   }
 
   private async loadVersionTree(
@@ -1718,7 +1756,11 @@ export class ToolHandlers {
       const bytes = Buffer.from(out.base64, "base64");
       const decoded = decodeFigKiwi(bytes);
       const tree = buildFigTree(decoded.nodeChanges);
-      this.writeVersionCache(this.cacheKeyForVersion(String(out.fileKey), versionId, pageId), tree);
+      this.writeVersionCache(
+        this.cacheKeyForVersion(String(out.fileKey), versionId, pageId),
+        tree,
+        bytes.byteLength,
+      );
       return { tree, fileKey: String(out.fileKey) };
     } catch (err: any) {
       return {
@@ -1790,6 +1832,10 @@ export class ToolHandlers {
     if ("error" in fromLoaded) return toolError(fromLoaded.error);
     const toLoaded = await this.loadVersionTree(toVersionId, pageId);
     if ("error" in toLoaded) return toolError(toLoaded.error);
+
+    if (scopeId && !fromLoaded.tree.byId.has(scopeId) && !toLoaded.tree.byId.has(scopeId)) {
+      return toolError(`Node #${scopeId} was not found in version ${fromVersionId} or ${toLabel}.`);
+    }
 
     const diff = diffFigTrees(fromLoaded.tree, toLoaded.tree, { nodeId: scopeId, maxChanges });
     return toolResult(formatVersionDiff(fromVersionId, toLabel, diff, scopeId));

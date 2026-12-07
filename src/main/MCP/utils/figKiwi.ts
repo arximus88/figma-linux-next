@@ -268,6 +268,8 @@ export function decodeKiwiMessage(
 
 // ── `fig-kiwi` Container ─────────────────────────────────────────────────────
 
+const MAX_DECOMPRESSED_BYTES = 512 * 1024 * 1024;
+
 function decompressChunk(chunk: Uint8Array): Uint8Array {
   if (
     chunk.length >= 4 &&
@@ -276,14 +278,18 @@ function decompressChunk(chunk: Uint8Array): Uint8Array {
     chunk[2] === ZSTD_MAGIC[2] &&
     chunk[3] === ZSTD_MAGIC[3]
   ) {
-    return new Uint8Array(zlib.zstdDecompressSync(chunk));
+    return new Uint8Array(
+      zlib.zstdDecompressSync(chunk, { maxOutputLength: MAX_DECOMPRESSED_BYTES }),
+    );
   }
   try {
-    return new Uint8Array(zlib.inflateRawSync(chunk));
-  } catch {
+    return new Uint8Array(zlib.inflateRawSync(chunk, { maxOutputLength: MAX_DECOMPRESSED_BYTES }));
+  } catch (err: any) {
+    if (err?.code === "ERR_BUFFER_TOO_LARGE") throw err;
     try {
-      return new Uint8Array(zlib.inflateSync(chunk));
-    } catch {
+      return new Uint8Array(zlib.inflateSync(chunk, { maxOutputLength: MAX_DECOMPRESSED_BYTES }));
+    } catch (inflateErr: any) {
+      if (inflateErr?.code === "ERR_BUFFER_TOO_LARGE") throw inflateErr;
       return chunk;
     }
   }
@@ -521,7 +527,7 @@ export function buildFigTree(nodeChanges: RawNodeChange[]): FigTree {
     while (cur && !seen.has(cur.id)) {
       seen.add(cur.id);
       if (cur.type !== "DOCUMENT") {
-        parts.push(cur.name || cur.type);
+        parts.push((cur.name ? cur.name.replace(/\s+/g, " ") : "") || cur.type);
       }
       cur = cur.parentId ? byId.get(cur.parentId) : undefined;
     }
@@ -589,7 +595,8 @@ export function formatVersionTree(tree: FigTree, opts: FormatTreeOptions = {}): 
     if (!node) return;
     emitted++;
     const indent = "  ".repeat(depth);
-    const label = node.name ? ` ${node.name}` : "";
+    const cleanName = node.name ? node.name.replace(/\s+/g, " ") : "";
+    const label = cleanName ? ` ${cleanName}` : "";
     const extra = details
       ? formatNodeDetails(node)
       : node.text !== undefined
@@ -647,14 +654,17 @@ export interface VersionDiff {
 
 function collectSubtreeIds(tree: FigTree, rootId: string): Set<string> {
   const out = new Set<string>();
-  const walk = (id: string) => {
-    if (out.has(id)) return;
+  const stack = [rootId];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (out.has(id)) continue;
     const node = tree.byId.get(id);
-    if (!node) return;
+    if (!node) continue;
     out.add(id);
-    for (const child of node.children) walk(child);
-  };
-  walk(rootId);
+    for (let i = node.children.length - 1; i >= 0; i--) {
+      stack.push(node.children[i]);
+    }
+  }
   return out;
 }
 
@@ -690,7 +700,9 @@ function arraysEqual(a?: string[], b?: string[]): boolean {
 function diffNodeProps(before: FigNode, after: FigNode): string[] {
   const changes: string[] = [];
   if (before.name !== after.name) {
-    changes.push(`name: "${before.name}" → "${after.name}"`);
+    changes.push(
+      `name: "${before.name.replace(/\s+/g, " ")}" → "${after.name.replace(/\s+/g, " ")}"`,
+    );
   }
   if (before.type !== after.type) {
     changes.push(`type: ${before.type} → ${after.type}`);
@@ -801,6 +813,17 @@ export function diffFigTrees(
     const before = fromTree.byId.get(id)!;
     const after = toTree.byId.get(id)!;
     const changes = diffNodeProps(before, after);
+    if (before.children.length > 1 && after.children.length > 1) {
+      const afterChildSet = new Set(after.children);
+      const commonBefore = before.children.filter((c) => afterChildSet.has(c));
+      if (commonBefore.length > 1) {
+        const beforeChildSet = new Set(commonBefore);
+        const commonAfter = after.children.filter((c) => beforeChildSet.has(c));
+        if (!arraysEqual(commonBefore, commonAfter)) {
+          changes.push("children reordered");
+        }
+      }
+    }
     if (changes.length > 0) {
       modifiedAll.push({
         id,

@@ -49,15 +49,33 @@ export function replyError(
   });
 }
 
+export const MAX_JSON_BODY_BYTES = 32 * 1024 * 1024;
+
+export class PayloadTooLargeError extends Error {
+  constructor(maxBytes: number) {
+    super(`request body exceeds ${maxBytes} bytes`);
+    this.name = "PayloadTooLargeError";
+  }
+}
+
 /**
- * Collects the full request body as a UTF-8 string.
+ * Collects the full request body as a UTF-8 string, refusing bodies larger than `maxBytes`.
  * Uses for-await-of on the native readable stream.
  */
-export async function collectBody(req: http.IncomingMessage): Promise<string> {
+export async function collectBody(
+  req: http.IncomingMessage,
+  maxBytes: number = MAX_JSON_BODY_BYTES,
+): Promise<string> {
   const parts: string[] = [];
+  let bytes = 0;
   req.setEncoding("utf8");
   for await (const chunk of req) {
-    parts.push(chunk as string);
+    const s = chunk as string;
+    bytes += Buffer.byteLength(s, "utf8");
+    if (bytes > maxBytes) {
+      throw new PayloadTooLargeError(maxBytes);
+    }
+    parts.push(s);
   }
   return parts.join("");
 }

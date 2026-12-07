@@ -484,5 +484,65 @@ describe("figKiwi decoder, tree builder & diff", () => {
     })) as any;
     expect(second.content[0].text).toContain('TEXT Title #1:3 [200×32 · "Hello World"]');
     expect(execCalls).toBe(2);
+
+    // Asking to diff a nodeId absent from both versions returns a clear error
+    const missing = (await handlers.toolGetVersionDiff({
+      fromVersionId: "v1",
+      toVersionId: "v2",
+      nodeId: "999:999",
+    })) as any;
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0].text).toContain("999:999");
+  });
+
+  it("reports reordered common children and flattens newlines in node names", () => {
+    const t1 = buildFigTree([
+      { guid: { sessionID: 0, localID: 0 }, type: "DOCUMENT", name: "Doc" },
+      {
+        guid: { sessionID: 0, localID: 1 },
+        parentIndex: { guid: { sessionID: 0, localID: 0 }, position: "!" },
+        type: "CANVAS",
+        name: "Line1\nLine2",
+      },
+      {
+        guid: { sessionID: 1, localID: 1 },
+        parentIndex: { guid: { sessionID: 0, localID: 1 }, position: "!" },
+        type: "FRAME",
+        name: "First",
+      },
+      {
+        guid: { sessionID: 1, localID: 2 },
+        parentIndex: { guid: { sessionID: 0, localID: 1 }, position: '"' },
+        type: "FRAME",
+        name: "Second",
+      },
+    ]);
+    const t2 = buildFigTree([
+      { guid: { sessionID: 0, localID: 0 }, type: "DOCUMENT", name: "Doc" },
+      {
+        guid: { sessionID: 0, localID: 1 },
+        parentIndex: { guid: { sessionID: 0, localID: 0 }, position: "!" },
+        type: "CANVAS",
+        name: "Line1\nLine2",
+      },
+      {
+        guid: { sessionID: 1, localID: 1 },
+        parentIndex: { guid: { sessionID: 0, localID: 1 }, position: "#" },
+        type: "FRAME",
+        name: "First",
+      },
+      {
+        guid: { sessionID: 1, localID: 2 },
+        parentIndex: { guid: { sessionID: 0, localID: 1 }, position: "!" },
+        type: "FRAME",
+        name: "Second",
+      },
+    ]);
+
+    expect(formatVersionTree(t1)).toContain("CANVAS Line1 Line2 #0:1");
+    const diff = diffFigTrees(t1, t2);
+    expect(diff.modified).toHaveLength(1);
+    expect(diff.modified[0].id).toBe("0:1");
+    expect(diff.modified[0].changes).toEqual(["children reordered"]);
   });
 });

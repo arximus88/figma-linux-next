@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { PUMP_AFTER_MS, PUMP_EVERY_MS, withFrames } from "Main/MCP/utils/framePump";
+import { PUMP_AFTER_MS, PUMP_EVERY_MS, PUMP_MAX_MS, withFrames } from "Main/MCP/utils/framePump";
 
 /** Timers driven by hand. */
 function clock() {
@@ -113,14 +113,30 @@ describe("withFrames", () => {
     expect(failing.captures.length).toBe(2);
   });
 
-  test("a closed tab is left alone", async () => {
+  test("a closed tab is left alone and stops the pump immediately", async () => {
     const c = clock();
     const gone = page({ destroyed: true });
     let finish!: () => void;
     const running = withFrames(gone.wc, () => new Promise<void>((r) => (finish = r)), c.timers);
     c.advance(PUMP_AFTER_MS + PUMP_EVERY_MS * 4);
+    expect(c.pending()).toBe(0);
     finish();
     await running;
     expect(gone.captures).toHaveLength(0);
+  });
+
+  test("a hanging script stops pumping at the hard maxMs deadline", async () => {
+    const c = clock();
+    const p = page();
+    // Intentionally never resolves (simulates timed-out executeJavaScript)
+    void withFrames(p.wc, () => new Promise<void>(() => {}), c.timers, 1000);
+
+    c.advance(1000);
+    const countAtDeadline = p.captures.length;
+    expect(countAtDeadline).toBeGreaterThan(0);
+    expect(c.pending()).toBe(0);
+
+    c.advance(PUMP_MAX_MS);
+    expect(p.captures).toHaveLength(countAtDeadline);
   });
 });

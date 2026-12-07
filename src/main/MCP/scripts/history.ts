@@ -13,7 +13,7 @@
 
 import { VERSIONS_MAX_PAGES, VERSIONS_PAGE_SIZE_MAX } from "../utils/versions";
 
-const MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024;
+const MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024;
 /** Live schema version observed on 2026-12-07; used only if the bundler probe misses. */
 const FALLBACK_FV = "106";
 
@@ -115,11 +115,14 @@ export const VERSIONS_SCRIPT = (opts: VersionsScriptOptions) => `
     const maxPages = ${VERSIONS_MAX_PAGES};
 
     let url;
+    let skipAfter = null;
     if (cursor) {
       const parsed = new URL(cursor, 'https://www.figma.com');
       if (parsed.pathname !== '/api/versions/' + fileKey) {
         return { error: 'Cursor belongs to a different file; call get_versions without cursor for this file.' };
       }
+      skipAfter = parsed.searchParams.get('fln_after');
+      if (skipAfter !== null) parsed.searchParams.delete('fln_after');
       url = parsed.pathname + parsed.search;
     } else {
       url = '/api/versions/' + fileKey + '?page_size=' + pageSize;
@@ -132,13 +135,21 @@ export const VERSIONS_SCRIPT = (opts: VersionsScriptOptions) => `
     let nextPage = null;
 
     while (url && pagesFetched < maxPages && matched.length < limit) {
+      const currentPageUrl = url;
       const body = await getJson(url);
       pagesFetched++;
       const pageVersions = (body && body.meta && body.meta.versions) || [];
       nextPage = (body && body.pagination && body.pagination.next_page) || null;
       let hitOlderThanSince = false;
 
-      for (let i = 0; i < pageVersions.length; i++) {
+      let startIndex = 0;
+      if (skipAfter !== null) {
+        const idx = pageVersions.findIndex(function (v) { return v && String(v.id) === skipAfter; });
+        if (idx !== -1) startIndex = idx + 1;
+        skipAfter = null;
+      }
+
+      for (let i = startIndex; i < pageVersions.length; i++) {
         const v = pageVersions[i];
         if (!v || seen.has(v.id)) continue;
         seen.add(v.id);
@@ -161,7 +172,14 @@ export const VERSIONS_SCRIPT = (opts: VersionsScriptOptions) => `
           view: v.view || null,
           user: v.user ? { handle: v.user.handle || null } : null,
         });
-        if (matched.length >= limit) break;
+        if (matched.length >= limit) {
+          if (i < pageVersions.length - 1) {
+            const resumeUrl = new URL(currentPageUrl, 'https://www.figma.com');
+            resumeUrl.searchParams.set('fln_after', String(v.id));
+            nextPage = resumeUrl.pathname + resumeUrl.search;
+          }
+          break;
+        }
       }
 
       if (hitOlderThanSince || matched.length >= limit || !nextPage || pageVersions.length === 0) {
@@ -223,10 +241,17 @@ export const VERSION_CANVAS_SCRIPT = (versionId: string, pageId: string | null) 
     if (!res.ok) {
       return { error: 'figma.com answered ' + res.status + ' when loading version ' + versionId + '.' };
     }
+    const rawLen = res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-length') : null;
+    const contentLength = rawLen ? Number(rawLen) : NaN;
+    if (Number.isFinite(contentLength) && contentLength > ${MAX_SNAPSHOT_BYTES}) {
+      return {
+        error: 'Version ' + versionId + ' snapshot is ' + (contentLength / (1024 * 1024)).toFixed(1) + ' MiB (exceeds 32 MiB limit). Pass pageId to extract a single page.',
+      };
+    }
     const buf = new Uint8Array(await res.arrayBuffer());
     if (buf.byteLength > ${MAX_SNAPSHOT_BYTES}) {
       return {
-        error: 'Version ' + versionId + ' snapshot is ' + (buf.byteLength / (1024 * 1024)).toFixed(1) + ' MiB (exceeds 64 MiB limit). Pass pageId to extract a single page.',
+        error: 'Version ' + versionId + ' snapshot is ' + (buf.byteLength / (1024 * 1024)).toFixed(1) + ' MiB (exceeds 32 MiB limit). Pass pageId to extract a single page.',
       };
     }
     return {
