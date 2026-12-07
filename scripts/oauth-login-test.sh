@@ -7,6 +7,7 @@
 #   scripts/oauth-login-test.sh            # the packaged build (build/installers/linux-unpacked)
 #   scripts/oauth-login-test.sh --dist     # node_modules Electron + dist/main/main.js
 #   scripts/oauth-login-test.sh --keep     # leave the profile on disk afterwards
+#   scripts/oauth-login-test.sh --auto     # automated run via Chromium CDP (127.0.0.1:9222)
 #
 # Log in, wait for the file browser, quit with Ctrl+Alt+Q. Everything it changed is
 # put back on exit; the profile (it holds your session cookie) is deleted.
@@ -15,13 +16,25 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE=packaged
 KEEP=0
+AUTO=0
+AUTO_ARGS=()
 for arg in "$@"; do
   case "$arg" in
-    --dist) MODE=dist ;;
-    --keep) KEEP=1 ;;
+    --dist) MODE=dist; AUTO_ARGS+=("$arg") ;;
+    --keep) KEEP=1; AUTO_ARGS+=("$arg") ;;
+    --auto) AUTO=1 ;;
+    --cdp=*|--account=*|--timeout=*) AUTO_ARGS+=("$arg") ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
+
+if [ "$AUTO" = 1 ]; then
+  if command -v xvfb-run >/dev/null 2>&1; then
+    exec xvfb-run -a -s '-screen 0 1920x1080x24' node "$ROOT/scripts/oauth-login-auto.mjs" "${AUTO_ARGS[@]}"
+  else
+    exec node "$ROOT/scripts/oauth-login-auto.mjs" "${AUTO_ARGS[@]}"
+  fi
+fi
 
 if [ "$MODE" = packaged ]; then
   BIN="$ROOT/build/installers/linux-unpacked/figma-linux-next"
