@@ -47,7 +47,7 @@ ROOT_PKG = ROOT / "package.json"
 # Hosts a vendored source is allowed to come from. Anything else means someone
 # added a source by hand instead of regenerating with flatpak-node-generator.
 ALLOWED_HOSTS = {"registry.npmjs.org", "github.com", "www.electronjs.org"}
-ELECTRON_ZIP = re.compile(r"electron-v(\d+\.\d+\.\d+)-linux-x64\.zip")
+ELECTRON_ZIP = re.compile(r"electron-v(\d+\.\d+\.\d+)-linux-\$\{arch\}\.zip")
 
 
 def read_text(path: Path) -> str:
@@ -174,11 +174,13 @@ def check() -> None:
         problems.append(
             f"manifest unzips electron-v{manifest_electron_version}, package.json pins {electron}"
         )
-    if GENERATED.exists() and f"electron-v{electron}-linux-x64.zip" not in read_text(GENERATED):
-        problems.append(
-            f"electron {electron} is not vendored in generated-sources.json "
-            "— rerun flatpak-node-generator (see the manifest header)"
-        )
+    if GENERATED.exists():
+        sources = json.loads(read_text(GENERATED))
+        for arch, suffix in (("x86_64", "x64"), ("aarch64", "arm64")):
+            archive = f"electron-v{electron}-linux-{suffix}.zip"
+            if not any(s.get("dest-filename") == archive and arch in s.get("only-arches", [])
+                       for s in sources):
+                problems.append(f"Missing {archive} for {arch} — rerun flatpak-node-generator")
 
     if flatpak_pkg.get("dependencies") != root_pkg.get("dependencies"):
         problems.append("flatpak/package.json dependencies differ from package.json")

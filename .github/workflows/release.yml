@@ -138,9 +138,29 @@ jobs:
           name: installer-flatpak
           path: figma-linux-next_*_linux_x64.flatpak
 
+  # Use a native runner so npm selects ARM64 bindings during the offline build.
+  build-flatpak-arm64:
+    runs-on: ubuntu-24.04-arm
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build ARM64 Flatpak
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak-builder --user --arch=aarch64 --install-deps-from=flathub -y \
+            --disable-rofiles-fuse --repo=repo build-dir flatpak/app.borys.FigmaLinuxNext.yml
+          flatpak build-bundle --arch=aarch64 repo "figma-linux-next_${GITHUB_REF_NAME#v}_linux_arm64.flatpak" \
+            app.borys.FigmaLinuxNext master
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-flatpak-arm64
+          path: figma-linux-next_*_linux_arm64.flatpak
+
   # Create GitHub Release with all artifacts
   release:
-    needs: [build-x64, build-arm64, build-pacman, build-flatpak]
+    needs: [build-x64, build-arm64, build-pacman, build-flatpak, build-flatpak-arm64]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -160,7 +180,8 @@ jobs:
       - uses: actions/download-artifact@v7
         continue-on-error: true
         with:
-          name: installer-flatpak
+          pattern: 'installer-flatpak*'
+          merge-multiple: true
           path: ./artifacts
 
       - uses: actions/download-artifact@v7
@@ -212,23 +233,30 @@ jobs:
         id: bundle
         continue-on-error: true
         with:
-          name: installer-flatpak
+          pattern: 'installer-flatpak*'
+          merge-multiple: true
           path: ./bundle
+      - name: Check for downloaded bundles
+        id: bundles
+        run: |
+          if compgen -G 'bundle/*.flatpak' >/dev/null; then
+            echo 'found=true' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install flatpak and ostree
-        if: steps.bundle.outcome == 'success'
+        if: steps.bundles.outputs.found == 'true'
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q flatpak ostree
 
       - name: Import the signing key
-        if: steps.bundle.outcome == 'success'
+        if: steps.bundles.outputs.found == 'true'
         run: |
           echo "${{ secrets.FLATPAK_GPG_KEY }}" | gpg --batch --import
           echo "GPG_KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec/{print $5; exit}')" >> "$GITHUB_ENV"
 
       - name: Rebuild the repository from the live site plus this release
-        if: steps.bundle.outcome == 'success'
+        if: steps.bundles.outputs.found == 'true'
         run: |
           VERSION=${GITHUB_REF_NAME#v}
           mkdir -p site/repo
@@ -237,14 +265,18 @@ jobs:
           # Previous state, if any. --mirror keeps the objects verbatim so the
           # existing commit stays valid as the parent of the one imported below.
           ostree remote add --repo=site/repo --no-gpg-verify previous "$SITE_URL/repo"
-          if ostree pull --repo=site/repo --mirror --depth=1 previous "app/$APP_ID/x86_64/master"; then
-            echo "pulled previous release from $SITE_URL/repo"
-          else
-            echo "no previous repository at $SITE_URL/repo — starting fresh"
-          fi
+          refs=$(ostree remote refs --repo=site/repo previous)
+          for arch in x86_64 aarch64; do
+            ref="app/$APP_ID/$arch/master"
+            if grep -Fxq "previous:$ref" <<< "$refs"; then
+              ostree pull --repo=site/repo --mirror --depth=1 previous "$ref"
+            fi
+          done
           ostree remote delete --repo=site/repo previous
 
-          flatpak build-import-bundle --gpg-sign="$GPG_KEY" site/repo bundle/figma-linux-next_*_linux_x64.flatpak
+          for bundle in bundle/figma-linux-next_*_linux_*.flatpak; do
+            flatpak build-import-bundle --gpg-sign="$GPG_KEY" site/repo "$bundle"
+          done
           flatpak build-update-repo --gpg-sign="$GPG_KEY" \
             --title="figma-linux-next" \
             --default-branch=master \
@@ -292,12 +324,12 @@ jobs:
           echo "--- size:"; du -sh site
 
       - uses: actions/upload-pages-artifact@v3
-        if: steps.bundle.outcome == 'success'
+        if: steps.bundles.outputs.found == 'true'
         with:
           path: site
 
       - uses: actions/deploy-pages@v4
-        if: steps.bundle.outcome == 'success'
+        if: steps.bundles.outputs.found == 'true'
         id: deploy
 
   # Push updated PKGBUILD to AUR (both packages in parallel)
