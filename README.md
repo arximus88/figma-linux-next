@@ -41,6 +41,21 @@ flatpak install --user https://arximus88.github.io/figma-linux-next/figma-linux-
 
 This adds the project's signed Flatpak repository, so updates arrive via `flatpak update` and your software center. (The standalone `.flatpak` bundle on the Releases page also works, but does not auto-update.)
 
+The same Flatpak reference selects x86_64 or aarch64 automatically. For a standalone
+ARM64 install, choose the release asset ending in `_linux_arm64.flatpak`.
+
+On ARM64 systems with Vulkan drivers, you can try an experimental WebGL configuration
+if the default renderer loses its context. Quit the app first, then run:
+
+```bash
+flatpak run --env=FIGMA_ARM64_VULKAN=1 app.borys.FigmaLinuxNext
+```
+
+This selects ANGLE's Vulkan backend, disables zero-copy, and lets Chromium manage
+scrolling, rasterization, video acceleration and background throttling. Performance
+depends on the driver and document. Quit and launch normally to revert. To reduce
+startup memory use, enable lazy tab restoration and set the eager tab count to one.
+
 ### AUR (Arch / CachyOS)
 
 ```bash

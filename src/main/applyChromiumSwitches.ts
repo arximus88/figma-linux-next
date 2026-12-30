@@ -63,7 +63,10 @@ export function applyChromiumSwitches(
   // Chromium flags for better performance and GPU support
   // Full flags reference: https://peter.sh/experiments/chromium-command-line-switches/
 
-  const switches = settings.commandSwitches;
+  const armVulkan = process.arch === "arm64" && process.env.FIGMA_ARM64_VULKAN === "1";
+  const switches = settings.commandSwitches?.filter(
+    (s) => !armVulkan || s.switch !== "enable-experimental-canvas-features",
+  );
 
   // Detect session type before applying defaults so we can make informed decisions
   const isWayland = process.env.XDG_SESSION_TYPE === "wayland" || !!process.env.WAYLAND_DISPLAY;
@@ -81,6 +84,7 @@ export function applyChromiumSwitches(
     userForcesVulkan,
     !!settings.enableWebGPU,
     gpu,
+    armVulkan,
   );
 
   const enableFeatures = [...defaultFeatures];
@@ -133,6 +137,7 @@ function applyDefaultOptimizations(
   userForcesVulkan: boolean,
   enableShaders: boolean,
   gpu: GpuFacts,
+  armVulkan: boolean,
 ): string[] {
   // Figma's Shader / Halftone / Noise effects need WebGPU output to composite onto the
   // canvas. Chromium's WebGPU↔GL interop (webgpu_on_vk_via_gl_interop) does exactly that,
@@ -171,13 +176,18 @@ function applyDefaultOptimizations(
   if (!isWayland) {
     app.commandLine.appendSwitch("ignore-gpu-blocklist");
   }
-  app.commandLine.appendSwitch("enable-gpu-rasterization");
-  app.commandLine.appendSwitch("enable-zero-copy");
+  if (armVulkan) {
+    // ANGLE's Vulkan backend is independent of Chromium's Vulkan compositor.
+    app.commandLine.appendSwitch("use-angle", "vulkan");
+    app.commandLine.appendSwitch("disable-zero-copy");
+  } else {
+    app.commandLine.appendSwitch("enable-gpu-rasterization");
+    app.commandLine.appendSwitch("enable-zero-copy");
+  }
 
   // Collect all features to enable
   const features = [
-    "VaapiVideoDecoder",
-    "VaapiVideoEncoder",
+    ...(armVulkan ? [] : ["VaapiVideoDecoder", "VaapiVideoEncoder"]),
     "CanvasOopRasterization",
     "WebRTCPipeWireCapturer",
     "UseSkiaRenderer",
@@ -225,13 +235,13 @@ function applyDefaultOptimizations(
   app.commandLine.appendSwitch("enable-webgl2-compute-context");
   app.commandLine.appendSwitch("enable-accelerated-2d-canvas");
 
-  // Disable smooth scrolling to let Figma handle it
-  app.commandLine.appendSwitch("disable-smooth-scrolling");
-
-  // Performance optimizations
-  app.commandLine.appendSwitch("enable-native-gpu-memory-buffers");
-  app.commandLine.appendSwitch("disable-background-timer-throttling");
-  app.commandLine.appendSwitch("disable-renderer-backgrounding");
+  if (!armVulkan) {
+    // Disable smooth scrolling to let Figma handle it.
+    app.commandLine.appendSwitch("disable-smooth-scrolling");
+    app.commandLine.appendSwitch("enable-native-gpu-memory-buffers");
+    app.commandLine.appendSwitch("disable-background-timer-throttling");
+    app.commandLine.appendSwitch("disable-renderer-backgrounding");
+  }
 
   logger.info(
     `Applied default performance optimizations for Linux (session: ${isWayland ? "Wayland" : "X11"}${
